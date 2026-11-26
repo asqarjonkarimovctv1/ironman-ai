@@ -2,6 +2,7 @@ import argparse
 import json
 import platform
 import shutil
+import signal
 import sys
 
 from .experiment import baseline
@@ -32,7 +33,16 @@ def main(argv=None):
         result = baseline(data_dir)
     elif args.command == "train":
         from .optimize import train
-        result = train(data_dir, args.budget_candidates, args.seed)
+        stopping = False
+        old_handler = signal.getsignal(signal.SIGINT)
+        def request_stop(signum, frame):
+            nonlocal stopping
+            stopping = True
+        signal.signal(signal.SIGINT, request_stop)
+        try:
+            result = train(data_dir, args.budget_candidates, args.seed, lambda: stopping)
+        finally:
+            signal.signal(signal.SIGINT, old_handler)
     else:
         registry = Registry(data_dir)
         try:
