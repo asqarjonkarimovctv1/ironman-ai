@@ -5,11 +5,12 @@ from pathlib import Path
 
 from .references import EMITTERS, LANDMARKS, connect, frame_annotation
 
-LABELS = ("hover", "takeoff", "landing", "forward_acceleration", "boost", "braking",
+LABELS = ("hover", "takeoff", "landing", "forward_acceleration", "boost", "braking", "asymmetric_braking",
           "banked_turn", "body_roll", "sideways_flight", "recovery",
           "payload_flight", "confined_maneuver")
 FEATURE_NAMES = ("box_w", "box_h", "box_cx", "box_cy", "box_conf", "pose_coverage",
-                 "palm_emission", "foot_emission", "box_observed") + tuple(
+                 "palm_emission", "palm_emission_seen", "foot_emission", "foot_emission_seen",
+                 "box_observed") + tuple(
                  value for joint in LANDMARKS for value in (joint+"_x", joint+"_y", joint+"_seen"))
 
 
@@ -27,9 +28,12 @@ def frame_features(item, width, height, annotation=None):
     points=(annotation or {}).get("pose_2d") or (item or {}).get("pose_2d") or {}
     present=sum(bool(v and v.get("confidence",0)>=.25) for v in points.values())
     emit=(annotation or {}).get("repulsors",{})
+    known=("VISIBLE_EMISSION","NO_VISIBLE_EMISSION")
     base.extend([present/len(LANDMARKS),
                  float(any(emit.get(k)=="VISIBLE_EMISSION" for k in EMITTERS[:2])),
+                 float(any(emit.get(k) in known for k in EMITTERS[:2])),
                  float(any(emit.get(k)=="VISIBLE_EMISSION" for k in EMITTERS[2:4])),
+                 float(any(emit.get(k) in known for k in EMITTERS[2:4])),
                  float(bool(box))])
     for joint in LANDMARKS:
         p=points.get(joint)

@@ -9,6 +9,7 @@ COCO_TO_SUIT = {0:"head",5:"left_shoulder",6:"right_shoulder",7:"left_elbow",
                 8:"right_elbow",9:"left_wrist",10:"right_wrist",11:"left_hip",
                 12:"right_hip",13:"left_knee",14:"right_knee",15:"left_ankle",16:"right_ankle"}
 MAPPING_VERSION = "keypoints-v2"
+TRACK_VERSION = "shot-gap3-containment-v3"
 
 
 def map_keypoints(values,width,height):
@@ -44,11 +45,24 @@ def iou(a,b):
     return inter/(area(a)+area(b)-inter) if area(a)+area(b)>inter else 0.0
 
 
+def association_score(a,b):
+    """Allow a shrinking, centered silhouette to keep its visual identity."""
+    overlap=iou(a,b)
+    ax=(a[0]+a[2])/2;ay=(a[1]+a[3])/2
+    bx=(b[0]+b[2])/2;by=(b[1]+b[3])/2
+    area=lambda z:max(0,z[2]-z[0])*max(0,z[3]-z[1])
+    smaller=min(area(a),area(b));larger=max(area(a),area(b))
+    if smaller==0 or smaller/larger<.08:return overlap
+    if abs(ax-bx)>.3*max(a[2]-a[0],b[2]-b[0]) or abs(ay-by)>.3*max(a[3]-a[1],b[3]-b[1]):return overlap
+    inter=max(0,min(a[2],b[2])-max(a[0],b[0]))*max(0,min(a[3],b[3])-max(a[1],b[1]))
+    return max(overlap,.35*inter/smaller)
+
+
 def assign_tracks(previous, current, next_id, same_shot):
     """Greedy unique IoU association, reset at cut. IDs are visual hypotheses."""
     matches=[]
     if same_shot:
-        matches=sorted(((iou(a["bbox"],b["bbox"]),i,j) for i,a in enumerate(previous)
+        matches=sorted(((association_score(a["bbox"],b["bbox"]),i,j) for i,a in enumerate(previous)
                         for j,b in enumerate(current)),reverse=True)
     used_previous=set();used_current=set()
     for overlap,i,j in matches:
@@ -60,6 +74,17 @@ def assign_tracks(previous, current, next_id, same_shot):
         if "track_id" not in item:
             item["track_id"]=next_id;next_id+=1
     return current,next_id
+
+
+def recent_candidates(recent,frame_id,shot_id):
+    """Last sighting of each track within three exact frames of the same shot."""
+    by_track={}
+    for old in recent:
+        if old["shot_id"]==shot_id and 0<frame_id-old["frame_id"]<=3:
+            old_track=by_track.get(old["track_id"])
+            if old_track is None or old["frame_id"]>old_track["frame_id"]:
+                by_track[old["track_id"]]=old
+    return list(by_track.values())
 
 
 def _digest(path):
@@ -109,7 +134,7 @@ def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu
         raise ValueError("matching detector class absent; use --person-candidate only for untrusted screening")
     pose_model=YOLO(str(pose_path)) if pose_path else None
     model_hash=hashlib.sha256(json.dumps([_digest(detector_path),_digest(pose_path) if pose_path else None,
-        MAPPING_VERSION,person_candidate,.2,640,pool_version]).encode()).hexdigest()
+        MAPPING_VERSION,TRACK_VERSION,person_candidate,.2,640,pool_version]).encode()).hexdigest()
     db=connect(root)
     db.execute("""CREATE TABLE IF NOT EXISTS predictions(
         source_hash TEXT NOT NULL,frame_id INTEGER NOT NULL,model_hash TEXT NOT NULL,
@@ -131,6 +156,12 @@ def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu
                        (digest,fid,model_hash)).fetchone()
         return json.loads(old[0]) if old else None
     start,previous,previous_shot,previous_id,next_id=recover_progress(rows,lookup)
+    recent=[]
+    for oldrow in rows[max(0,start-3):start]:
+        old=lookup(oldrow["frame_id"])
+        if old:
+            recent.extend({**x,"frame_id":oldrow["frame_id"],"shot_id":oldrow["shot_id"]}
+                          for x in old["detections"])
     stored=db.execute("SELECT COUNT(*) FROM predictions WHERE source_hash=? AND model_hash=?",(digest,model_hash)).fetchone()[0]
     if stored!=start:raise ValueError("out-of-scope inference rows in checkpoint")
     processed=0
@@ -165,14 +196,15 @@ def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu
                         items[i]["pose_2d"]=points
                         items[i]["keypoint_schema"]=schema
                         used_items.add(i);used_poses.add(j)
-            items,next_id=assign_tracks(previous,items,next_id,
-                                        row["shot_id"]==previous_shot and row["frame_id"]==previous_id+1 if previous_id is not None else False)
+            candidates=recent_candidates(recent,row["frame_id"],row["shot_id"])
+            items,next_id=assign_tracks(candidates,items,next_id,bool(candidates))
             payload={"detections":items,"model_hash":model_hash,"source_kind":"FILM",
                      "status":"UNVERIFIED_PERSON_CANDIDATE" if person_candidate else "UNVERIFIED_INFERENCE",
                      "camera_view":"UNKNOWN","mapping_version":MAPPING_VERSION}
             db.execute("INSERT INTO predictions VALUES (?,?,?,?,?)",
                        (digest,row["frame_id"],model_hash,row["shot_id"],json.dumps(payload,sort_keys=True)))
             previous=items;previous_shot=row["shot_id"];previous_id=row["frame_id"];processed+=1
+            recent=candidates+[{**x,"frame_id":row["frame_id"],"shot_id":row["shot_id"]} for x in items]
         db.commit()
     total=db.execute("SELECT COUNT(*) FROM predictions WHERE source_hash=? AND model_hash=?",(digest,model_hash)).fetchone()[0]
     db.close()
@@ -180,3 +212,33 @@ def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu
             "frames_with_inference":total,"scope":"pool:"+pool_version if pool_version else "full_video",
             "complete":total==len(rows),
             "verification":"UNVERIFIED; benchmark against manual sample before training"}
+
+
+def retrack_predictions(root,digest,source_model_hash):
+    """Versioned repair of complete historical predictions without rerunning YOLO."""
+    db=connect(root)
+    source=list(db.execute("SELECT frame_id,shot_id,payload FROM predictions WHERE source_hash=? AND model_hash=? ORDER BY frame_id",
+                           (digest,source_model_hash)))
+    count=db.execute("SELECT decoded_frames FROM sources WHERE hash=?",(digest,)).fetchone()
+    if not count or len(source)!=count[0] or any(r["frame_id"]!=i for i,r in enumerate(source)):
+        raise ValueError("retracking requires a complete full-video prediction sequence")
+    target=hashlib.sha256(json.dumps([source_model_hash,TRACK_VERSION,"retrack"]).encode()).hexdigest()
+    existing=db.execute("SELECT COUNT(*) FROM predictions WHERE source_hash=? AND model_hash=?",(digest,target)).fetchone()[0]
+    if existing not in (0,len(source)):raise ValueError("partial retrack checkpoint; repair explicitly")
+    if not existing:
+        recent=[];next_id=1
+        for index,row in enumerate(source):
+            payload=json.loads(row["payload"])
+            # Retain detector order and raw predictions but replace visual track IDs.
+            items=[{k:v for k,v in x.items() if k!="track_id"} for x in payload["detections"]]
+            candidates=recent_candidates(recent,row["frame_id"],row["shot_id"])
+            items,next_id=assign_tracks(candidates,items,next_id,bool(candidates))
+            payload["detections"]=items;payload["model_hash"]=target
+            payload["tracking_version"]=TRACK_VERSION;payload["derived_from_model_hash"]=source_model_hash
+            db.execute("INSERT INTO predictions VALUES (?,?,?,?,?)",
+                       (digest,row["frame_id"],target,row["shot_id"],json.dumps(payload,sort_keys=True)))
+            recent=candidates+[{**x,"frame_id":row["frame_id"],"shot_id":row["shot_id"]} for x in items]
+            if index%250==249:db.commit()
+        db.commit()
+    db.close()
+    return {"model_hash":target,"frames":len(source),"status":"RETRACKED_UNVERIFIED", "version":TRACK_VERSION}

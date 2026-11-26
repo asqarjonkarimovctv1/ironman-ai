@@ -30,7 +30,7 @@ def main(argv=None):
     sub=p.add_subparsers(dest="action",required=True)
     a=sub.add_parser("analyze");a.add_argument("video");a.add_argument("--detector");a.add_argument("--pose")
     a.add_argument("--batch",type=int,default=4);a.add_argument("--full-generic",action="store_true")
-    t=sub.add_parser("train");t.add_argument("source_hash");t.add_argument("pool_version");t.add_argument("task",choices=("detect","pose"))
+    t=sub.add_parser("train");t.add_argument("source_hash");t.add_argument("pool_version");t.add_argument("task",choices=("detect","pose","all"))
     t.add_argument("--weights");t.add_argument("--resume");t.add_argument("--epochs",type=int,default=80)
     q=sub.add_parser("requeue");q.add_argument("source_hash");q.add_argument("pool_version")
     q.add_argument("model_hash");q.add_argument("--other-model-hash")
@@ -52,12 +52,34 @@ def main(argv=None):
                           "queue_version":queue["version"],"review":"flightlab --data-dir DATA references review HASH",
                           "model_status":"SUIT_WEIGHT_UNVERIFIED" if args.detector else "GENERIC_PERSON_CANDIDATES_ONLY"},indent=2))
     elif args.action=="train":
-        manifest=export_dataset(data,args.source_hash,args.pool_version,args.task)
-        weights=args.weights or base_weight(data,args.task)
+        if args.task=="all" and (args.weights or args.resume):
+            p.error("all uses task-specific base weights and new dataset versions; resume one task explicitly")
         import torch
-        trained=train_local(data,Path(manifest["path"])/"manifest.json",weights,epochs=args.epochs,
-                            device="0" if torch.cuda.is_available() else "cpu",resume=args.resume)
-        print(json.dumps(trained,indent=2))
+        device="0" if torch.cuda.is_available() else "cpu"
+        reports={}
+        for task in (("detect","pose") if args.task=="all" else (args.task,)):
+            try:
+                manifest=export_dataset(data,args.source_hash,args.pool_version,task)
+                weights=args.weights or base_weight(data,task)
+                trained=train_local(data,Path(manifest["path"])/"manifest.json",weights,epochs=args.epochs,
+                                    device=device,resume=args.resume if args.task!="all" else None)
+                from .benchmark import benchmark
+                try:
+                    heldout=benchmark(data,args.source_hash,[trained["checkpoint"]],device,
+                                      pool_version=args.pool_version,split="test")
+                    trained["heldout"]={k:v for k,v in heldout["models"][0].items() if k!="per_frame"}
+                except ValueError as exc:trained["heldout"]={"status":"INSUFFICIENT_TEST_LABELS","reason":str(exc)}
+                reports[task]=trained
+            except ValueError as exc:
+                if args.task!="all":raise
+                reports[task]={"status":"WAITING_FOR_VERIFIED_LABELS_OR_NEW_DATASET","reason":str(exc)}
+        if args.task=="all" and reports.get("detect",{}).get("checkpoint"):
+            screened=infer(data,args.source_hash,reports["detect"]["checkpoint"],
+                           reports.get("pose",{}).get("checkpoint"),4,device,.5,
+                           pool_version=args.pool_version)
+            queue=build_queue(data,args.source_hash,args.pool_version,screened["model_hash"])
+            reports["next_review_queue"]={"version":queue["version"],"queued":queue["queued"]}
+        print(json.dumps(reports,indent=2))
     else:
         result=build_queue(data,args.source_hash,args.pool_version,args.model_hash,args.other_model_hash)
         print(json.dumps({k:v for k,v in result.items() if k!="items"},indent=2))

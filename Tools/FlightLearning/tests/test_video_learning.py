@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 
 from flightlab.active import priority
-from flightlab.inference import assign_tracks, map_keypoints, recover_progress
-from flightlab.maneuvers import FEATURE_NAMES, frame_features, train_maneuver
+from flightlab.inference import assign_tracks, map_keypoints, recent_candidates, recover_progress, retrack_predictions
+from flightlab.maneuvers import FEATURE_NAMES, _camera_guard, frame_features, train_maneuver
 from flightlab.references import LANDMARKS, connect, save_annotation
 from flightlab.training import export_dataset
 
@@ -21,6 +21,13 @@ class VideoLearningTests(unittest.TestCase):
         self.assertEqual({t["track_id"] for t in tracked},{7,8})
         at_cut,_=assign_tracks(tracked,[{"bbox":[0,0,10,10]}],next_id,False)
         self.assertEqual(at_cut[0]["track_id"],9)
+        shrunk,_=assign_tracks([{"bbox":[0,0,100,100],"track_id":7}],
+                               [{"bbox":[40,20,60,80]}],8,True)
+        self.assertEqual(shrunk[0]["track_id"],7)
+        kept=recent_candidates([{"bbox":[0,0,100,100],"track_id":7,"frame_id":10,"shot_id":1}],13,1)
+        self.assertEqual(len(kept),1)
+        self.assertEqual(recent_candidates(kept,14,1),[])
+        self.assertEqual(recent_candidates(kept,13,2),[])
 
     def test_explicit_keypoint_mapping_and_no_invented_limbs(self):
         points,schema=map_keypoints([[50,50,.8]]*17,100,100)
@@ -40,6 +47,25 @@ class VideoLearningTests(unittest.TestCase):
         positive={"presence":"VISIBLE","bbox":[.1,.1,.3,.3],"review_status":"VERIFIED"}
         score,reasons=priority(positive,{"detections":[]})
         self.assertIn("verified_suit_model_miss",reasons)
+
+    def test_retrack_preserves_raw_and_bridges_missing_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db=connect(tmp)
+            db.execute("INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?)",("film","local",1,100,100,5,5,"COMPLETE",0))
+            db.execute("CREATE TABLE predictions(source_hash TEXT,frame_id INTEGER,model_hash TEXT,shot_id INTEGER,payload TEXT,PRIMARY KEY(source_hash,frame_id,model_hash))")
+            for fid in range(5):
+                detections=([{"bbox":[0,0,100,100],"track_id":1}] if fid==0 else
+                            [{"bbox":[40,20,60,80],"track_id":2}] if fid==3 else [])
+                db.execute("INSERT INTO predictions VALUES (?,?,?,?,?)",("film",fid,"old",0,json.dumps({"detections":detections,"model_hash":"old"})))
+            db.commit();db.close()
+            result=retrack_predictions(tmp,"film","old")
+            self.assertEqual(retrack_predictions(tmp,"film","old")["model_hash"],result["model_hash"])
+            db=connect(tmp)
+            old=json.loads(db.execute("SELECT payload FROM predictions WHERE model_hash='old' AND frame_id=3").fetchone()[0])
+            new=json.loads(db.execute("SELECT payload FROM predictions WHERE model_hash=? AND frame_id=3",(result["model_hash"],)).fetchone()[0])
+            self.assertEqual(old["detections"][0]["track_id"],2)
+            self.assertEqual(new["detections"][0]["track_id"],1)
+            db.close()
 
     def test_verified_gate_and_negative_export(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -65,10 +91,14 @@ class VideoLearningTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT status FROM review_pool WHERE frame_id=3").fetchone()[0],"VERIFIED")
 
     def test_maneuver_features_and_training_gate(self):
+        import numpy as np
         values=frame_features({"bbox_norm":[.2,.2,.6,.8],"raw_model_confidence":.6,
                                "pose_2d":{"head":{"x":.4,"y":.3,"confidence":.9}}},100,100)
         self.assertEqual(len(values),len(FEATURE_NAMES))
         self.assertEqual(values[-1],0.)
+        guarded=_camera_guard(np.asarray([[values]],dtype="float32"))
+        self.assertEqual(guarded[0,0,:4].tolist(),[0,0,0,0])
+        self.assertGreater(guarded[0,0,5],0)
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"empty.jsonl";path.write_text("")
             with self.assertRaisesRegex(ValueError,"need >=30"):

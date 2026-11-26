@@ -50,9 +50,12 @@ contact are not verified.
 | Manually recorded 2D points | 40 |
 | Initial review pool | 400 across 219 proposed shots; 390 need review |
 | Two generic model pairs on pool | 400 frames each, unverified person proposals |
+| Full generic person+pose inference | 17,905/17,905; resumed after frame 12,135 |
+| Generic person candidates | 5,467 frames, 9,356 boxes; **not** suit detections |
+| Generic pose candidate instances | 5,463; **not** verified suit poses |
 | Automatically detected Iron Man frames | N/A — no suit-trained model yet |
 | Automatically estimated SUIT21 poses | N/A — no suit-trained pose model yet |
-| Verified maneuver segments | 0 |
+| Human visual maneuver segments | 3 (R01, R05, R06); camera motion unknown |
 | Trained film or preference models | 0 |
 | Cinematic 0–100 score | N/A — no calibration |
 
@@ -66,6 +69,14 @@ misses, verified negative false positives and uncertain/partial detections;
 its first version contains 250 review items. Pool diversity uses shot/time,
 contrast, pixel-change and quality proxies; camera view, costume variant and
 light condition are still **unverified** until human inspection.
+
+Full generic inference was interrupted after 12,136 frames and resumed for
+the remaining **5,769**, covering all 17,905. An ID split in R01 occurred
+when the suit shrank in the image and disappeared from detection briefly. A
+versioned retracking pass bridges up to three same-shot frames and handles a
+centered shrinking silhouette: R01 frame 2804–2820 now has **15/17** frames
+on one visual track, compared with 11/17 before repair. The raw predictions
+are preserved. This remains an unverified visual association.
 
 ### Provisional pretrained comparison (10 manually labeled frames)
 
@@ -82,8 +93,8 @@ spurious people and missing armor palms/feet; unknown SUIT21 joints remain
 absent. The 400 pool items are **not** 400 verified labels. Automatic training
 correctly refuses the current 6 positive/4 negative set. It requires 30/20
 verified detection labels, or 20 sufficiently joint-labeled pose frames, and
-whole-shot split coverage. There are no verified maneuver segments or trained
-film-style classifier yet.
+whole-shot split coverage. Only three visual maneuver segments exist, so no
+film-style classifier has been trained.
 
 ### R01–R15 visual review of contact sheets
 
@@ -109,11 +120,15 @@ also checked on denser sequential sheets.
 | R14 | Another winged character is present; disambiguate costume and track. |
 | R15 | Landing and suit retraction / exposed person; annotation class changes over time. |
 
-Manual corrections are revisioned with JSONL export/import. The temporal
-feature exporter requires dense within-shot inference and human segment labels.
-The trained maneuver model needs at least 30 human-labeled segments across
-train/validation/test shot groups; none are yet available. 2D movement is not
-3D speed, and a visual emission is not measured force.
+Manual corrections are revisioned with JSONL export/import. Dense within-shot
+inference and contact-sheet review produced **three** visual 2D sequences:
+R01 braking pose change, 0.667333 s and 15/17 track coverage; R05 asymmetric
+emission/pose, 1.001000 s and 23/25; R06 bank-to-streamline/visible boost,
+0.959292 s and 19/24. Their phase notes explicitly mark camera motion unknown.
+These cinematic labels do not establish physical acceleration. The temporal
+classifier requires at least 30 human-labeled segments and five examples/two
+shots per shot-group split. 2D movement is not 3D speed, and a visual emission
+is not measured force.
 
 The cinematic comparison computes observed, confidence-weighted normalized 2D
 pose and timing/DTW costs only when verified references and comparable camera

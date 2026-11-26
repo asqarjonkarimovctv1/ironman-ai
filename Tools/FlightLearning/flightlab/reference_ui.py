@@ -30,7 +30,8 @@ button:hover{background:#41a4a9}label{display:inline-block;margin:5px}pre{white-
 <label>Presence <select id="presence"><option>UNKNOWN</option><option>VISIBLE</option><option>NOT_VISIBLE</option></select></label>
 <label>Camera <select id="view"></select></label><label>Mode <select id="mode"><option value="joint">Joint click</option><option value="box">Suit box drag</option></select></label>
 <label>Joint <select id="joint"></select></label><button onclick="clearJoint()">Clear joint</button><button onclick="clearBox()">Clear box</button>
-<button onclick="useProposal()">Use first model box</button><p id="points"></p><p id="modelInfo"></p>
+<button onclick="useProposal()">Use first model box</button><button onclick="useProposalPose()">Use model joints (unverified)</button>
+<button onclick="confirmJoint()">Confirm selected joint</button><p id="points"></p><p id="modelInfo"></p>
 <h3>Visible repulsor status</h3><div id="emitters"></div>
 <label>Review status <select id="reviewStatus"><option>NEEDS_REVIEW</option><option>VERIFIED</option></select></label>
 <label>Notes <textarea id="notes" rows="2"></textarea></label>
@@ -66,10 +67,11 @@ $('image').src='/api/frame-image?id='+n;$('info').textContent='Frame '+n+' · PT
 video.currentTime=d.frame.pts;
 $('modelInfo').textContent=predictions.map(p=>p.model_hash.slice(0,8)+': '+p.detections.length+' unverified person/suit proposals').join(' · ')||'No model inference';draw()}
 function draw(){let c=$('overlay'),ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);
-for(let pred of predictions)for(let item of pred.detections){let b=item.bbox_norm;if(!b)continue;ctx.strokeStyle='#ffca5c';ctx.setLineDash([8,6]);ctx.lineWidth=2;ctx.strokeRect(b[0]*c.width,b[1]*c.height,(b[2]-b[0])*c.width,(b[3]-b[1])*c.height)}
+for(let pred of predictions)for(let item of pred.detections){let b=item.bbox_norm;if(!b)continue;ctx.strokeStyle='#ffca5c';ctx.setLineDash([8,6]);ctx.lineWidth=2;ctx.strokeRect(b[0]*c.width,b[1]*c.height,(b[2]-b[0])*c.width,(b[3]-b[1])*c.height);
+for(let p of Object.values(item.pose_2d||{})){ctx.beginPath();ctx.arc(p.x*c.width,p.y*c.height,3,0,7);ctx.stroke()}}
 ctx.setLineDash([]);if(annotation.bbox){let b=annotation.bbox;ctx.strokeStyle='#51f1d0';ctx.lineWidth=3;ctx.strokeRect(b[0]*c.width,b[1]*c.height,(b[2]-b[0])*c.width,(b[3]-b[1])*c.height)}
-for(let [name,p] of Object.entries(annotation.pose_2d||{})){if(!p)continue;ctx.fillStyle='#51f1d0';ctx.beginPath();ctx.arc(p.x*c.width,p.y*c.height,5,0,7);ctx.fill();ctx.fillStyle='#0b1420';ctx.fillRect(p.x*c.width+7,p.y*c.height-12,ctx.measureText(name).width+7,16);ctx.fillStyle='white';ctx.fillText(name,p.x*c.width+10,p.y*c.height)}
-$('points').textContent=Object.keys(annotation.pose_2d||{}).filter(k=>annotation.pose_2d[k]).length+' measured joints · '+(annotation.bbox?'box set':'no box')}
+for(let [name,p] of Object.entries(annotation.pose_2d||{})){if(!p)continue;ctx.fillStyle=p.manuallyVerified?'#51f1d0':'#ffca5c';ctx.beginPath();ctx.arc(p.x*c.width,p.y*c.height,5,0,7);ctx.fill();ctx.fillStyle='#0b1420';ctx.fillRect(p.x*c.width+7,p.y*c.height-12,ctx.measureText(name).width+7,16);ctx.fillStyle='white';ctx.fillText(name,p.x*c.width+10,p.y*c.height)}
+$('points').textContent=Object.values(annotation.pose_2d||{}).filter(p=>p?.manuallyVerified).length+' human confirmed joints · '+(annotation.bbox?'box set':'no box')}
 function coord(e){let r=$('overlay').getBoundingClientRect();return [Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))]}
 $('overlay').onpointerdown=e=>{if($('mode').value==='box')dragStart=coord(e)};
 $('overlay').onpointerup=e=>{let pos=coord(e);if($('mode').value==='box'){if(!dragStart)return;
@@ -80,6 +82,11 @@ function clearJoint(){annotation.pose_2d[$('joint').value]=null;draw()}
 function clearBox(){delete annotation.bbox;draw()}
 function useProposal(){let item=predictions.flatMap(p=>p.detections).find(x=>x.bbox_norm);if(!item)return;
 annotation.bbox=item.bbox_norm;$('presence').value='VISIBLE';draw()}
+function overlap(a,b){let w=Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0])),h=Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));return w*h}
+function useProposalPose(){let choices=predictions.flatMap(p=>p.detections).filter(x=>Object.keys(x.pose_2d||{}).length);
+let item=annotation.bbox?choices.sort((a,b)=>overlap(b.bbox_norm,annotation.bbox)-overlap(a.bbox_norm,annotation.bbox))[0]:choices[0];if(!item)return;
+annotation.pose_2d={};for(let [name,p] of Object.entries(item.pose_2d)){annotation.pose_2d[name]={...p,manuallyVerified:false}};draw()}
+function confirmJoint(){let p=annotation.pose_2d?.[$('joint').value];if(p){p.manuallyVerified=true;p.confidence=1;p.visibility='VISIBLE';draw()}}
 async function post(path,data){let r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-FlightLab-Token':token},body:JSON.stringify(data)});let result=await r.json();$('result').textContent=JSON.stringify(result);return r.ok}
 async function save(){annotation.presence=$('presence').value;annotation.camera_view=$('view').value;annotation.repulsors={};for(let e of emitters)annotation.repulsors[e]=$('em-'+e).value;annotation.review_status=$('reviewStatus').value;annotation.notes=$('notes').value;
 if(annotation.presence!=='VISIBLE'){delete annotation.bbox;annotation.pose_2d={}}

@@ -38,6 +38,8 @@ hashes and options resumes a contiguous prefix. If you deliberately want
 generic-person screening of all frames, pass `--full-generic`. A model change
 creates a separate inference identity. YOLO's class ID must be `ironman` for a
 trained detector; generic `person` requires the explicit screening mode.
+For an older completed run with fragmented IDs, `references retrack HASH
+OLD_MODEL_HASH` creates a new prediction version without overwriting raw boxes.
 
 Review the yellow proposals, draw/correct a green suit box and visible joints,
 mark Iron Man presence or verified absence, camera view and emitter appearance:
@@ -57,6 +59,7 @@ After enough **human verified** boxes and negatives in distinct shots:
 ```bat
 TRAIN.bat SOURCE_HASH POOL_VERSION detect
 TRAIN.bat SOURCE_HASH POOL_VERSION pose
+TRAIN.bat SOURCE_HASH POOL_VERSION all
 ```
 
 Detection export requires at least 30 positives and 20 negatives. Pose export
@@ -67,6 +70,9 @@ YOLO11 nano base, 640 px, batch 4, 80 epochs, 2 Windows workers, AMP on GPU,
 periodic `last.pt` checkpoints. Training uses GPU 0 when CUDA is available;
 CPU is for a smoke test. Use `--resume PATH_TO_last.pt` for the same dataset
 version, or review more frames to produce a new immutable dataset version.
+`all` runs both eligible tasks, benchmarks each checkpoint on the held-out
+shot groups, then refreshes pool inference and the next review queue. Tasks
+without enough verified labels remain pending with a specific reason.
 
 Each new model should be benchmarked against newly reviewed holdout shots;
 rerun analysis and `references review-queue` to prioritize misses, false
@@ -108,6 +114,10 @@ The source was independently decoded at 17,905 frames and 219 **unverified**
 cut candidates. The initial pool covers 400 frames across all 219 shots and
 R01–R15; 10 frames (6 positive, 4 negative) were manually reviewed. Two
 generic detection and two generic pose weights were tested on those 10 frames.
+Generic person+pose screening completed on all 17,905 frames with an actual
+interrupted/resumed run. Three visually reviewed R01/R05/R06 segments form an
+initial 2D motion dataset; camera motion is unknown. There are not yet enough
+segments to fit the maneuver classifier.
 The tiny provisional results are in `Docs/Suit/V5/REFERENCE_ANALYSIS_REPORT.md`.
 No suit model or maneuver model has yet passed the minimum label gate.
 

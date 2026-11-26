@@ -42,6 +42,8 @@ def main(argv=None):
     infer.add_argument("--gpu-fraction", type=float, default=.5)
     infer.add_argument("--person-candidate", action="store_true", help="generic person models only; never verified Iron Man")
     infer.add_argument("--pool-version",help="only selected review pool; separate inference identity")
+    retrack=refs.add_parser("retrack")
+    retrack.add_argument("source_hash");retrack.add_argument("model_hash")
     pool = refs.add_parser("select-pool")
     pool.add_argument("source_hash")
     pool.add_argument("--size",type=int,default=400)
@@ -107,6 +109,9 @@ def main(argv=None):
         elif args.refs_command == "infer":
             from .inference import infer
             result = infer(data_dir,args.source_hash,args.detector,args.pose,args.batch_size,args.device,args.gpu_fraction,args.person_candidate,args.pool_version)
+        elif args.refs_command == "retrack":
+            from .inference import retrack_predictions
+            result=retrack_predictions(data_dir,args.source_hash,args.model_hash)
         elif args.refs_command == "select-pool":
             from .selection import select_pool
             result = select_pool(data_dir,args.source_hash,args.size,args.seed)
