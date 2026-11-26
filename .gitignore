@@ -1,0 +1,14 @@
+**/__pycache__/
+**/.venv/
+**/.pytest_cache/
+**/Library/
+**/Temp/
+**/Logs/
+**/Builds/
+**/*.sqlite
+**/*.sqlite-wal
+**/*.sqlite-shm
+**/traces/
+**/checkpoints/
+**/*.mp4
+**/*.onnx
