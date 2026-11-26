@@ -21,7 +21,8 @@ button:hover{background:#41a4a9}label{display:inline-block;margin:5px}pre{white-
 </style><h1>Film References</h1><p class="badge">FILM / MANUAL REVIEW · No V4 physics inference</p>
 <p>Exact local frames. Choose joint click or box drag; review model proposals before saving. Yellow boxes are unverified predictions.</p>
 <div class="grid"><main><section class="panel">
-<label>Review target <select id="task"></select></label><label>Frame <input id="frame" type="number" min="0"></label>
+<label>Review target <select id="task"></select></label><label>Model overlay <select id="modelSelect"></select></label>
+<label>Frame <input id="frame" type="number" min="0"></label>
 <button onclick="step(-1)">◀ One frame</button><button onclick="step(1)">One frame ▶</button><button onclick="openFrame()">Open frame</button>
 <div id="info"></div><div class="frame"><img id="image" alt="Exact video frame"><canvas id="overlay" width="1280" height="720"></canvas></div>
 <p>Original video playback <button onclick="video.playbackRate=.25">0.25×</button><button onclick="video.playbackRate=.5">0.5×</button><button onclick="video.playbackRate=1">1×</button></p>
@@ -43,12 +44,14 @@ button:hover{background:#41a4a9}label{display:inline-block;margin:5px}pre{white-
 <p>Segments cannot cross proposed shot boundaries; verify boundaries before labeling.</p></section>
 <section class="panel"><h2>Evidence</h2><pre id="summary"></pre></section></aside></div>
 <script>
-const token=__TOKEN__, source=__SOURCE__, tasks=__TASKS__, pool=__POOL__, queue=__QUEUE__, joints=__JOINTS__, emitters=__EMITTERS__, views=__VIEWS__;
+const token=__TOKEN__, source=__SOURCE__, tasks=__TASKS__, pool=__POOL__, queue=__QUEUE__, models=__MODELS__, joints=__JOINTS__, emitters=__EMITTERS__, views=__VIEWS__;
 let current=0, predictions=[], dragStart=null, annotation={pose_2d:{},repulsors:{},camera_view:'UNKNOWN',presence:'UNKNOWN',review_status:'NEEDS_REVIEW'};
 const $=x=>document.getElementById(x); const video=$('video');video.src='/media';
 for(let t of tasks){let opt=new Option(t.reference_id+' · '+t.suggested_label+' ['+t.first_frame+'–'+t.last_frame+']',t.reference_id);$('task').add(opt)}
 for(let f of queue)$('task').add(new Option('Review priority '+f.frame_id+' · '+f.reasons,'Q:'+f.frame_id));
 for(let f of pool)$('task').add(new Option('Pool '+f.frame_id+' · '+f.status,'P:'+f.frame_id));
+for(let m of models)$('modelSelect').add(new Option(m.model_hash.slice(0,12)+' · '+m.frames+' frames',m.model_hash));
+$('modelSelect').onchange=()=>openFrame(current);
 for(let j of joints)$('joint').add(new Option(j,j));for(let v of views)$('view').add(new Option(v,v));
 for(let e of emitters){let row=document.createElement('label');row.textContent=e+' ';
 let select=document.createElement('select');select.id='em-'+e;for(let value of ['UNKNOWN','VISIBLE_EMISSION','NO_VISIBLE_EMISSION','OCCLUDED','NOT_PRESENT_ON_SUIT'])select.add(new Option(value,value));row.append(select);$('emitters').append(row,document.createElement('br'))}
@@ -56,7 +59,7 @@ $('task').onchange=()=>{let value=$('task').value;if(value.startsWith('Q:')||val
 let t=tasks.find(x=>x.reference_id===value);$('first').value=t.first_frame;$('last').value=t.last_frame;openFrame(t.first_frame)};
 function step(n){openFrame(current+n)}
 async function openFrame(n){n=Number(n??$('frame').value);if(!Number.isInteger(n)||n<0||n>=source.declared_frames)return;
-current=n;$('frame').value=n;let r=await fetch('/api/frame?id='+n);let d=await r.json();
+current=n;$('frame').value=n;let r=await fetch('/api/frame?id='+n+'&model='+encodeURIComponent($('modelSelect').value));let d=await r.json();
 if(!r.ok){$('result').textContent=d.error;return}
 annotation=d.annotation||{pose_2d:{},repulsors:{},camera_view:'UNKNOWN',presence:'UNKNOWN',review_status:'NEEDS_REVIEW'};
 predictions=d.predictions||[];
@@ -105,7 +108,7 @@ def serve(root, digest, host="127.0.0.1", port=8766):
     if source is None:
         raise ValueError("import the source first")
     tasks = [dict(x) for x in db.execute("SELECT * FROM tasks WHERE source_hash=? ORDER BY reference_id", (digest,))]
-    pool=[];queue=[]
+    pool=[];queue=[];models=[]
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_pool'").fetchone():
         latest=db.execute("SELECT version FROM review_pool WHERE source_hash=? ORDER BY rowid DESC LIMIT 1",(digest,)).fetchone()
         if latest:
@@ -115,10 +118,13 @@ def serve(root, digest, host="127.0.0.1", port=8766):
         if latest:
             queue=[{"frame_id":x["frame_id"],"reasons":", ".join(json.loads(x["reasons"]))}
                    for x in db.execute("SELECT frame_id,reasons FROM review_queue WHERE source_hash=? AND version=? ORDER BY priority DESC",(digest,latest[0]))]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='predictions'").fetchone():
+        models=[{"model_hash":x[0],"frames":x[1]} for x in db.execute(
+                "SELECT model_hash,COUNT(*) FROM predictions WHERE source_hash=? GROUP BY model_hash ORDER BY MAX(rowid) DESC",(digest,))]
     folder = Path(root) / "references" / "frames" / digest
     token = secrets.token_urlsafe(32)
     html = HTML.replace("__TOKEN__", json.dumps(token)).replace("__SOURCE__", json.dumps(dict(source)))
-    for key, value in (("TASKS", tasks), ("POOL", pool), ("QUEUE", queue),
+    for key, value in (("TASKS", tasks), ("POOL", pool), ("QUEUE", queue), ("MODELS",models),
                        ("JOINTS", LANDMARKS), ("EMITTERS", EMITTERS),
                        ("VIEWS", ("FRONT", "REAR", "SIDE_LEFT", "SIDE_RIGHT", "TOP", "BOTTOM", "THREE_QUARTER", "POV", "UNKNOWN"))):
         html = html.replace("__"+key+"__", json.dumps(value))
@@ -166,7 +172,11 @@ def serve(root, digest, host="127.0.0.1", port=8766):
                     annotation=frame_annotation(conn,digest,fid)
                     predictions=[]
                     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='predictions'").fetchone():
-                        predictions=[json.loads(x[0]) for x in conn.execute("SELECT payload FROM predictions WHERE source_hash=? AND frame_id=? ORDER BY rowid DESC LIMIT 2",(digest,fid))]
+                        chosen=parse_qs(url.query).get("model",[""])[0]
+                        if chosen:
+                            predictions=[json.loads(x[0]) for x in conn.execute("SELECT payload FROM predictions WHERE source_hash=? AND frame_id=? AND model_hash=?",(digest,fid,chosen))]
+                        else:
+                            predictions=[json.loads(x[0]) for x in conn.execute("SELECT payload FROM predictions WHERE source_hash=? AND frame_id=? ORDER BY rowid DESC LIMIT 2",(digest,fid))]
                 return self.send_body(200,json.dumps({"frame":dict(frame),"annotation":annotation,"predictions":predictions}))
             if url.path == "/api/summary":
                 with connect(root) as conn: result=summary(conn,digest)

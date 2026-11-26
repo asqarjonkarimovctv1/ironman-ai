@@ -34,11 +34,15 @@ def priority(annotation, predictions, prev=None, other=None):
     return round(value,5),reasons
 
 
-def build_queue(root,digest,pool_version,model_hash=None,other_hash=None,limit=300):
+def build_queue(root,digest,pool_version,model_hash=None,other_hash=None,limit=300,split=None):
+    if split not in (None,"train","validation","test"):
+        raise ValueError("invalid shot-group split")
     db=connect(root)
-    rows=list(db.execute("SELECT p.frame_id,p.shot_id,p.split,f.blur,f.quality FROM review_pool p "
-                         "JOIN frames f USING(source_hash,frame_id) WHERE p.source_hash=? AND p.version=? ORDER BY frame_id",
-                         (digest,pool_version)))
+    query=("SELECT p.frame_id,p.shot_id,p.split,f.blur,f.quality FROM review_pool p "
+           "JOIN frames f USING(source_hash,frame_id) WHERE p.source_hash=? AND p.version=?")
+    args=[digest,pool_version]
+    if split:query+=" AND p.split=?";args.append(split)
+    rows=list(db.execute(query+" ORDER BY frame_id",args))
     if not rows:raise ValueError("review pool missing")
     def get_prediction(fid,which):
         if not which:return None
@@ -69,7 +73,7 @@ def build_queue(root,digest,pool_version,model_hash=None,other_hash=None,limit=3
         selected.append(item);shot_counts[item["shot_id"]]=shot_counts.get(item["shot_id"],0)+1
         if len(selected)>=limit:break
     revision=db.execute("SELECT COALESCE(MAX(revision),0) FROM annotations WHERE source_hash=?",(digest,)).fetchone()[0]
-    version=hashlib.sha256(json.dumps([digest,pool_version,model_hash,other_hash,revision,
+    version=hashlib.sha256(json.dumps([digest,pool_version,model_hash,other_hash,revision,split,
                                        [(x["frame_id"],x["priority"]) for x in selected]]).encode()).hexdigest()[:16]
     db.execute("""CREATE TABLE IF NOT EXISTS review_queue(source_hash TEXT,version TEXT,
         frame_id INTEGER,priority REAL,reasons TEXT,model_hash TEXT,
@@ -79,5 +83,5 @@ def build_queue(root,digest,pool_version,model_hash=None,other_hash=None,limit=3
                    (digest,version,item["frame_id"],item["priority"],json.dumps(item["reasons"]),model_hash))
     db.commit();db.close()
     return {"version":version,"queued":len(selected),"source_hash":digest,
-            "model_hash":model_hash,"status":"MODEL_DRIVEN" if model_hash else "COVERAGE_ONLY",
+            "model_hash":model_hash,"split":split,"status":"MODEL_DRIVEN" if model_hash else "COVERAGE_ONLY",
             "items":selected}

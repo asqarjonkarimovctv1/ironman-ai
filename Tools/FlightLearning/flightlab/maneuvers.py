@@ -98,7 +98,8 @@ def export_motion(root,digest,model_hash,path):
         try:sample=window(db,digest,model_hash,s["first_frame"],s["last_frame"])
         except ValueError as exc:
             skipped.append({"id":s["segment_id"],"reason":str(exc)});continue
-        records.append({"source_hash":digest,"segment_id":s["segment_id"],"revision":s["revision"],
+        records.append({"source_hash":digest,"source_kind":"FILM","camera_motion":"UNKNOWN",
+                        "segment_id":s["segment_id"],"revision":s["revision"],
                         "first_frame":s["first_frame"],"last_frame":s["last_frame"],
                         "labels":labels,"phase":s["phase"],"model_hash":model_hash,
                         "input_status":"MODEL_FEATURES_HUMAN_SEGMENT_LABEL",**sample})

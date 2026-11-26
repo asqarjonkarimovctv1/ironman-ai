@@ -87,6 +87,22 @@ def recent_candidates(recent,frame_id,shot_id):
     return list(by_track.values())
 
 
+def match_reused_poses(items,candidates,source_hash):
+    """Unique box association. Pose points retain model provenance and masks."""
+    candidates=[x for x in candidates if x.get("pose_2d")]
+    matches=sorted(((iou(item["bbox"],source_item["bbox"]),i,j)
+                    for i,item in enumerate(items) for j,source_item in enumerate(candidates)),reverse=True)
+    used_items=set();used_poses=set()
+    for overlap,i,j in matches:
+        if overlap<.3:break
+        if i not in used_items and j not in used_poses:
+            items[i]["pose_2d"]=candidates[j]["pose_2d"]
+            items[i]["keypoint_schema"]=candidates[j].get("keypoint_schema","UNKNOWN")
+            items[i]["pose_reused_from"]=source_hash
+            used_items.add(i);used_poses.add(j)
+    return items
+
+
 def _digest(path):
     h=hashlib.sha256()
     with open(path,"rb") as f:
@@ -111,12 +127,13 @@ def recover_progress(rows,lookup):
 
 
 def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu_fraction=.5,
-          person_candidate=False,pool_version=None,
-          should_stop=lambda:False):
+          person_candidate=False,pool_version=None,conf=.2,
+          should_stop=lambda:False,pose_prediction_hash=None):
     """Suit-specific inference or explicitly untrusted generic-person screening."""
-    if not 1<=batch_size<=16 or not .1<=gpu_fraction<=.9:
+    if not 1<=batch_size<=16 or not .1<=gpu_fraction<=.9 or not .01<=conf<=.95:
         raise ValueError("batch size or GPU cap out of range")
     detector_path=Path(detector_path).resolve(strict=True)
+    if pose_prediction_hash and pose_path:raise ValueError("choose a pose weight or existing pose predictions")
     pose_path=Path(pose_path).resolve(strict=True) if pose_path else None
     try:
         from ultralytics import YOLO
@@ -133,8 +150,11 @@ def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu
     if not valid_ids:
         raise ValueError("matching detector class absent; use --person-candidate only for untrusted screening")
     pose_model=YOLO(str(pose_path)) if pose_path else None
-    model_hash=hashlib.sha256(json.dumps([_digest(detector_path),_digest(pose_path) if pose_path else None,
-        MAPPING_VERSION,TRACK_VERSION,person_candidate,.2,640,pool_version]).encode()).hexdigest()
+    detector_digest=_digest(detector_path)
+    pose_digest=_digest(pose_path) if pose_path else None
+    model_hash=hashlib.sha256(json.dumps([detector_digest,pose_digest,
+        MAPPING_VERSION,TRACK_VERSION,person_candidate,conf,640,pool_version,
+        pose_prediction_hash]).encode()).hexdigest()
     db=connect(root)
     db.execute("""CREATE TABLE IF NOT EXISTS predictions(
         source_hash TEXT NOT NULL,frame_id INTEGER NOT NULL,model_hash TEXT NOT NULL,
@@ -142,6 +162,11 @@ def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu
         PRIMARY KEY(source_hash,frame_id,model_hash))""")
     source=db.execute("SELECT * FROM sources WHERE hash=? AND state='COMPLETE'",(digest,)).fetchone()
     if not source: raise ValueError("video source missing")
+    if pose_prediction_hash:
+        available=db.execute("SELECT COUNT(*),MIN(frame_id),MAX(frame_id) FROM predictions WHERE source_hash=? AND model_hash=?",
+                             (digest,pose_prediction_hash)).fetchone()
+        if tuple(available)!=(source["declared_frames"],0,source["declared_frames"]-1):
+            raise ValueError("reuse requires a complete same-source full-video pose prediction set")
     folder=Path(root)/"references"/"frames"/digest
     if not (folder/f'{source["declared_frames"]-1:06d}.jpg').exists():
         raise ValueError("materialize exact frame cache first")
@@ -169,8 +194,8 @@ def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu
         if should_stop(): break
         chunk=rows[pos:pos+batch_size]
         paths=[str(folder/f'{row["frame_id"]:06d}.jpg') for row in chunk]
-        detected=detector.predict(source=paths,device=device,conf=.2,imgsz=640,verbose=False)
-        poses=pose_model.predict(source=paths,device=device,conf=.2,imgsz=640,verbose=False) if pose_model else [None]*len(chunk)
+        detected=detector.predict(source=paths,device=device,conf=conf,imgsz=640,verbose=False)
+        poses=pose_model.predict(source=paths,device=device,conf=conf,imgsz=640,verbose=False) if pose_model else [None]*len(chunk)
         if len(detected)!=len(chunk) or len(poses)!=len(chunk): raise ValueError("model omitted frame")
         for row,result,pose_result in zip(chunk,detected,poses):
             items=[]
@@ -196,11 +221,18 @@ def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu
                         items[i]["pose_2d"]=points
                         items[i]["keypoint_schema"]=schema
                         used_items.add(i);used_poses.add(j)
+            if pose_prediction_hash:
+                reuse=db.execute("SELECT payload FROM predictions WHERE source_hash=? AND frame_id=? AND model_hash=?",
+                                 (digest,row["frame_id"],pose_prediction_hash)).fetchone()
+                items=match_reused_poses(items,json.loads(reuse[0])["detections"],pose_prediction_hash)
             candidates=recent_candidates(recent,row["frame_id"],row["shot_id"])
             items,next_id=assign_tracks(candidates,items,next_id,bool(candidates))
             payload={"detections":items,"model_hash":model_hash,"source_kind":"FILM",
                      "status":"UNVERIFIED_PERSON_CANDIDATE" if person_candidate else "UNVERIFIED_INFERENCE",
-                     "camera_view":"UNKNOWN","mapping_version":MAPPING_VERSION}
+                     "camera_view":"UNKNOWN","mapping_version":MAPPING_VERSION,
+                     "tracking_version":TRACK_VERSION,"confidence_threshold":conf,
+                     "detector_weight_sha256":detector_digest,"pose_weight_sha256":pose_digest,
+                     "pose_prediction_hash":pose_prediction_hash}
             db.execute("INSERT INTO predictions VALUES (?,?,?,?,?)",
                        (digest,row["frame_id"],model_hash,row["shot_id"],json.dumps(payload,sort_keys=True)))
             previous=items;previous_shot=row["shot_id"];previous_id=row["frame_id"];processed+=1

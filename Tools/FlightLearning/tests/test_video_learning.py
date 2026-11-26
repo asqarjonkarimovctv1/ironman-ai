@@ -4,7 +4,9 @@ import unittest
 from pathlib import Path
 
 from flightlab.active import priority
-from flightlab.inference import assign_tracks, map_keypoints, recent_candidates, recover_progress, retrack_predictions
+from flightlab.benchmark import benchmark
+from flightlab.emission import brightness_candidate
+from flightlab.inference import assign_tracks, map_keypoints, match_reused_poses, recent_candidates, recover_progress, retrack_predictions
 from flightlab.maneuvers import FEATURE_NAMES, _camera_guard, frame_features, train_maneuver
 from flightlab.references import LANDMARKS, connect, save_annotation
 from flightlab.training import export_dataset
@@ -38,6 +40,11 @@ class VideoLearningTests(unittest.TestCase):
         self.assertEqual(schema,"SUIT21")
         self.assertIn("left_palm",custom)
         with self.assertRaises(ValueError):map_keypoints([[50,50,.8]]*18,100,100)
+        original=[{"bbox":[0,0,50,50],"pose_2d":{"head":{"x":.2,"y":.2}},"keypoint_schema":"COCO17"}]
+        target=[{"bbox":[0,0,50,50],"pose_2d":{}},{"bbox":[0,0,50,50],"pose_2d":{}}]
+        matched=match_reused_poses(target,original,"model-a")
+        self.assertEqual(sum(bool(x["pose_2d"]) for x in matched),1)
+        self.assertEqual(matched[0].get("pose_reused_from") or matched[1].get("pose_reused_from"),"model-a")
 
     def test_active_error_priority(self):
         negative={"presence":"NOT_VISIBLE","review_status":"VERIFIED"}
@@ -47,6 +54,8 @@ class VideoLearningTests(unittest.TestCase):
         positive={"presence":"VISIBLE","bbox":[.1,.1,.3,.3],"review_status":"VERIFIED"}
         score,reasons=priority(positive,{"detections":[]})
         self.assertIn("verified_suit_model_miss",reasons)
+        with self.assertRaisesRegex(ValueError,"confidence threshold"):
+            benchmark("absent","film",[],conf=1.1)
 
     def test_retrack_preserves_raw_and_bridges_missing_frames(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +112,17 @@ class VideoLearningTests(unittest.TestCase):
             path=Path(tmp)/"empty.jsonl";path.write_text("")
             with self.assertRaisesRegex(ValueError,"need >=30"):
                 train_maneuver(tmp,path)
+
+    def test_visual_light_is_local_candidate_not_thrust(self):
+        import numpy as np
+        pixels=np.full((100,100),50,dtype="uint8")
+        pixels[47:54,47:54]=250
+        point={"x":.5,"y":.5,"confidence":.9}
+        result=brightness_candidate(pixels,point,[20,20,80,80])
+        self.assertEqual(result["state"],"BRIGHT_PATCH_CANDIDATE")
+        self.assertIn("reflections",result["warning"])
+        self.assertEqual(brightness_candidate(pixels,{**point,"confidence":.1},[20,20,80,80])["state"],"UNKNOWN")
+        self.assertEqual(brightness_candidate(np.full((100,100),220,dtype="uint8"),point,[20,20,80,80])["state"],"NO_BRIGHT_PATCH")
 
 
 if __name__=="__main__":unittest.main()

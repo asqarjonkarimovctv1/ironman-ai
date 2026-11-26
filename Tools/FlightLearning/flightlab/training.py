@@ -89,7 +89,7 @@ def export_dataset(root,digest,pool_version,task="detect",min_positive=30,min_ne
     return manifest
 
 
-def train_local(root,manifest_path,base_weights,epochs=80,batch=4,imgsz=640,device="0",resume=None):
+def train_local(root,manifest_path,base_weights=None,epochs=80,batch=4,imgsz=640,device="0",resume=None):
     if not 1<=epochs<=500 or not 1<=batch<=16 or imgsz not in (512,640,768):
         raise ValueError("training budget outside supported RTX 3060 range")
     manifest=json.loads(Path(manifest_path).read_text())
@@ -117,18 +117,21 @@ def train_local(root,manifest_path,base_weights,epochs=80,batch=4,imgsz=640,devi
         result=model.train(resume=True)
         run_path=checkpoint.parent.parent
     else:
+        if not base_weights:raise ValueError("new training run requires local pretrained base weights")
         weights=Path(base_weights).resolve(strict=True)
         run_name=f'{manifest["task"]}-{manifest["version"]}'
         run_path=runs/run_name
         if run_path.exists():raise ValueError("run already exists; use explicit resume or a new dataset version")
         run_path.mkdir()
+        from .inference import _digest
         lineage={"dataset_version":manifest["version"],"source_hash":manifest["source_hash"],
-                 "base_weight":str(weights),"task":manifest["task"]}
+                 "base_weight":str(weights),"base_weight_sha256":_digest(weights),
+                 "task":manifest["task"],"seed":42,"image_size":imgsz}
         (run_path/"lineage.json").write_text(json.dumps(lineage,indent=2))
         model=YOLO(str(weights))
         result=model.train(data=str(dataset),epochs=epochs,batch=batch,imgsz=imgsz,
                            device=device,workers=2,project=str(runs),name=run_name,
-                           exist_ok=True,save=True,save_period=1,amp=str(device)!="cpu",cache=False)
+                           exist_ok=True,save=True,save_period=5,amp=str(device)!="cpu",cache=False)
     best=run_path/"weights"/"best.pt"
     if not best.exists(): raise ValueError("training produced no best checkpoint")
     return {"status":"TRAINED_LOCAL","dataset_version":manifest["version"],

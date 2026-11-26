@@ -42,6 +42,8 @@ def main(argv=None):
     infer.add_argument("--gpu-fraction", type=float, default=.5)
     infer.add_argument("--person-candidate", action="store_true", help="generic person models only; never verified Iron Man")
     infer.add_argument("--pool-version",help="only selected review pool; separate inference identity")
+    infer.add_argument("--conf",type=float,default=.2,help="threshold chosen on validation shots")
+    infer.add_argument("--reuse-pose-predictions",help="complete same-film full-video pose model hash; avoids recomputing pose")
     retrack=refs.add_parser("retrack")
     retrack.add_argument("source_hash");retrack.add_argument("model_hash")
     pool = refs.add_parser("select-pool")
@@ -59,19 +61,21 @@ def main(argv=None):
     bench.add_argument("--output",required=True)
     bench.add_argument("--pool-version")
     bench.add_argument("--split",choices=("train","validation","test"))
+    bench.add_argument("--conf",type=float,default=.2)
     queue = refs.add_parser("review-queue")
     queue.add_argument("source_hash")
     queue.add_argument("pool_version")
     queue.add_argument("--model-hash")
     queue.add_argument("--other-model-hash")
     queue.add_argument("--limit",type=int,default=300)
+    queue.add_argument("--split",choices=("train","validation","test"))
     dataset = refs.add_parser("export-dataset")
     dataset.add_argument("source_hash")
     dataset.add_argument("pool_version")
     dataset.add_argument("--task",choices=("detect","pose"),required=True)
     train_model=refs.add_parser("train-model")
     train_model.add_argument("manifest")
-    train_model.add_argument("--base-weights",required=True)
+    train_model.add_argument("--base-weights",help="required for a new run, not for resume")
     train_model.add_argument("--epochs",type=int,default=80)
     train_model.add_argument("--batch",type=int,default=4)
     train_model.add_argument("--device",default="0")
@@ -85,6 +89,10 @@ def main(argv=None):
     classify.add_argument("source_hash");classify.add_argument("model_hash")
     classify.add_argument("checkpoint");classify.add_argument("file")
     classify.add_argument("--device",default="cpu")
+    lights=refs.add_parser("scan-emissions")
+    lights.add_argument("source_hash");lights.add_argument("model_hash");lights.add_argument("file")
+    audit=refs.add_parser("audit-inference")
+    audit.add_argument("source_hash");audit.add_argument("pool_version");audit.add_argument("model_hash")
     for name in ("report", "review", "export", "import-annotations"):
         cmd = refs.add_parser(name)
         cmd.add_argument("source_hash")
@@ -108,7 +116,8 @@ def main(argv=None):
             result = film.materialize_frames(data_dir, args.source_hash, args.disk_reserve_gb)
         elif args.refs_command == "infer":
             from .inference import infer
-            result = infer(data_dir,args.source_hash,args.detector,args.pose,args.batch_size,args.device,args.gpu_fraction,args.person_candidate,args.pool_version)
+            result = infer(data_dir,args.source_hash,args.detector,args.pose,args.batch_size,args.device,args.gpu_fraction,args.person_candidate,args.pool_version,args.conf,
+                           pose_prediction_hash=args.reuse_pose_predictions)
         elif args.refs_command == "retrack":
             from .inference import retrack_predictions
             result=retrack_predictions(data_dir,args.source_hash,args.model_hash)
@@ -120,11 +129,11 @@ def main(argv=None):
             result = export_pool(data_dir,args.source_hash,args.version,args.file)
         elif args.refs_command == "benchmark":
             from .benchmark import benchmark
-            result = benchmark(data_dir,args.source_hash,args.weights,args.device,pool_version=args.pool_version,split=args.split)
+            result = benchmark(data_dir,args.source_hash,args.weights,args.device,pool_version=args.pool_version,split=args.split,conf=args.conf)
             __import__("pathlib").Path(args.output).write_text(json.dumps(result,indent=2))
         elif args.refs_command == "review-queue":
             from .active import build_queue
-            result=build_queue(data_dir,args.source_hash,args.pool_version,args.model_hash,args.other_model_hash,args.limit)
+            result=build_queue(data_dir,args.source_hash,args.pool_version,args.model_hash,args.other_model_hash,args.limit,args.split)
             result={k:v for k,v in result.items() if k!="items"}
         elif args.refs_command == "export-dataset":
             from .training import export_dataset
@@ -141,6 +150,12 @@ def main(argv=None):
         elif args.refs_command == "classify-maneuvers":
             from .maneuvers import classify_shots
             result=classify_shots(data_dir,args.source_hash,args.model_hash,args.checkpoint,args.file,device=args.device)
+        elif args.refs_command == "scan-emissions":
+            from .emission import scan_emissions
+            result=scan_emissions(data_dir,args.source_hash,args.model_hash,args.file)
+        elif args.refs_command == "audit-inference":
+            from .lifecycle import audit_full
+            result=audit_full(data_dir,args.source_hash,args.pool_version,args.model_hash)
         elif args.refs_command == "review":
             from .reference_ui import serve
             serve(data_dir, args.source_hash, port=args.port)

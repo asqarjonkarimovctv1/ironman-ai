@@ -255,12 +255,21 @@ def summary(db, digest):
     source = db.execute("SELECT hash,duration,declared_frames,decoded_frames,state FROM sources WHERE hash=?", (digest,)).fetchone()
     if not source:
         raise ValueError("source absent")
-    counts = db.execute("SELECT COUNT(*) total, SUM(presence='VISIBLE') visible, SUM(annotation_status='VERIFIED') verified "
+    counts = db.execute("SELECT COUNT(*) total, SUM(presence='VISIBLE' AND annotation_status='VERIFIED') visible, "
+                        "SUM(presence='NOT_VISIBLE' AND annotation_status='VERIFIED') negative, "
+                        "SUM(annotation_status='VERIFIED') verified "
                         "FROM frames WHERE source_hash=?", (digest,)).fetchone()
     shots = db.execute("SELECT COUNT(*) FROM shots WHERE source_hash=?", (digest,)).fetchone()[0]
+    segments=db.execute("SELECT COUNT(DISTINCT segment_id) FROM segments WHERE source_hash=? AND status='HUMAN_REVIEWED'",(digest,)).fetchone()[0]
+    predicted=[]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='predictions'").fetchone():
+        predicted=[{"model_hash":x[0],"frames":x[1]} for x in db.execute(
+                   "SELECT model_hash,COUNT(*) FROM predictions WHERE source_hash=? GROUP BY model_hash",(digest,))]
     return {**dict(source), "frames_indexed": counts["total"], "human_visible": counts["visible"],
-            "human_verified": counts["verified"], "shot_candidates": shots,
-            "pose_model": "UNAVAILABLE", "camera_views_inferred": 0}
+            "human_not_visible":counts["negative"],"human_verified": counts["verified"],
+            "human_visual_segments":segments,"shot_candidates": shots,
+            "inference_models":predicted,"pose_model": "NO_SUIT_TRAINED_POSE_MODEL",
+            "camera_views_inferred": 0}
 
 
 def materialize_frames(root, digest, max_gb=4):

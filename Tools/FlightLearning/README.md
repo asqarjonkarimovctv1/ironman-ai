@@ -30,7 +30,7 @@ screening on the pool and builds an active review queue. Generic predictions are
 with a locally trained suit model, reissue:
 
 ```bat
-ANALYZE_VIDEO.bat "D:\Media\Iron Man - Flying Scenes Compilation HD.mp4" --detector "D:\models\detect\best.pt" --pose "D:\models\pose\best.pt"
+ANALYZE_VIDEO.bat "D:\Media\Iron Man - Flying Scenes Compilation HD.mp4" --detector "D:\models\detect\best.pt" --pose "D:\models\pose\best.pt" --conf 0.4
 ```
 
 Full inference writes a checkpoint each batch; repeating the same model paths,
@@ -38,8 +38,14 @@ hashes and options resumes a contiguous prefix. If you deliberately want
 generic-person screening of all frames, pass `--full-generic`. A model change
 creates a separate inference identity. YOLO's class ID must be `ironman` for a
 trained detector; generic `person` requires the explicit screening mode.
+Choose `--conf` on validation shots before full inference; it is included in
+the checkpoint identity.
 For an older completed run with fragmented IDs, `references retrack HASH
 OLD_MODEL_HASH` creates a new prediction version without overwriting raw boxes.
+If complete generic pose predictions already exist for the same film, use
+`references infer HASH --detector SUIT.PT --reuse-pose-predictions MODEL_HASH
+--conf 0.4` to associate them with new suit boxes without repeating pose
+inference. Reused joints retain unverified model provenance.
 
 Review the yellow proposals, draw/correct a green suit box and visible joints,
 mark Iron Man presence or verified absence, camera view and emitter appearance:
@@ -67,12 +73,23 @@ requires 20 frames with at least 8 manually verified SUIT21 joints each. These
 are minimum technical gates, not a claim of generalization. Train/validation/
 test use whole shot groups; the test set is not used in training. Defaults:
 YOLO11 nano base, 640 px, batch 4, 80 epochs, 2 Windows workers, AMP on GPU,
-periodic `last.pt` checkpoints. Training uses GPU 0 when CUDA is available;
+`last.pt` plus five-epoch snapshots. Training uses GPU 0 when CUDA is available;
 CPU is for a smoke test. Use `--resume PATH_TO_last.pt` for the same dataset
 version, or review more frames to produce a new immutable dataset version.
-`all` runs both eligible tasks, benchmarks each checkpoint on the held-out
-shot groups, then refreshes pool inference and the next review queue. Tasks
+`all` runs both eligible tasks, compares on validation shot groups, then
+refreshes pool inference and the **train-split** review queue. Reserve the
+test shots for a final explicit `references benchmark --pool-version VERSION
+--split test`. Tasks
 without enough verified labels remain pending with a specific reason.
+The detector selection record outside Git compares candidate and incumbent
+across validation thresholds 0.2/0.4/0.6; it promotes only a candidate with
+zero validation negative false positives that improves detection without
+worsening false positives. A regression remains a checkpoint for diagnosis,
+not the selected model. Small samples still need manual review.
+After full inference, run `references audit-inference HASH POOL_VERSION
+MODEL_HASH`. The audit checks newly reviewed train/validation negatives and
+full-film proposal density; it can revoke the provisional selection without
+using test-shot labels as the gate.
 
 Each new model should be benchmarked against newly reviewed holdout shots;
 rerun analysis and `references review-queue` to prioritize misses, false
@@ -102,6 +119,13 @@ The dataset keeps source frame spans, actual PTS duration, shot, track, model
 hash, joint masks and visible emission flags. Image-space box movement is
 explicitly camera contaminated, and measured motion never crosses a cut.
 
+After full-video inference, `references scan-emissions HASH MODEL_HASH
+DATA\emission_events.jsonl` proposes local bright patches near visible palm/
+wrist or foot/ankle landmarks, stores per-frame uncertainty and groups
+consecutive same-shot/track frames by actual PTS. Reflections, fire, occlusion
+and missing joints cause errors. Its status is always an unverified **visual
+light candidate**, never measured repulsor force.
+
 `flightlab.cinematic.compare` computes same-view, same-maneuver pose and timing
 costs from verified film versus a Unity projection. It withholds a total 0–100
 score until camera, motion features and human calibration are sufficient. Film
@@ -112,14 +136,17 @@ Bradley–Terry preference learner is also gated on sufficient human A/B votes.
 
 The source was independently decoded at 17,905 frames and 219 **unverified**
 cut candidates. The initial pool covers 400 frames across all 219 shots and
-R01–R15; 10 frames (6 positive, 4 negative) were manually reviewed. Two
-generic detection and two generic pose weights were tested on those 10 frames.
+R01–R15; 60 frames (31 positive, 29 negative) were manually reviewed. Two
+generic detection and two generic pose weights were initially tested on 10 frames.
 Generic person+pose screening completed on all 17,905 frames with an actual
 interrupted/resumed run. Three visually reviewed R01/R05/R06 segments form an
 initial 2D motion dataset; camera motion is unknown. There are not yet enough
 segments to fit the maneuver classifier.
-The tiny provisional results are in `Docs/Suit/V5/REFERENCE_ANALYSIS_REPORT.md`.
-No suit model or maneuver model has yet passed the minimum label gate.
+The detailed small-sample results and model selection are in
+`Docs/Suit/V5/REFERENCE_ANALYSIS_REPORT.md`. A preliminary suit detector was
+trained, but full-film audit put it in `REVIEW_REQUIRED_FULL_AUDIT` after
+7 false proposals in 26 reviewed train/validation negatives. Pose and maneuver
+models still lack sufficient verified labels.
 
 The synthetic `train` command is seeded bounded random search. Separately,
 `train-cmaes` is an implemented bounded CMA-ES with generation checkpoints and

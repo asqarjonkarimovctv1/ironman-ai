@@ -45,18 +45,18 @@ contact are not verified.
 |---|---:|
 | Full decoded/indexed frames | 17,905 / 17,905 |
 | Shot-boundary candidates | 219 |
-| Human visually reviewed frames | 10 (6 suit visible, 4 negatives) |
+| Human visually reviewed frames | 60 (31 suit visible, 29 negatives) |
 | Frames with manual 2D points | 5 |
 | Manually recorded 2D points | 40 |
-| Initial review pool | 400 across 219 proposed shots; 390 need review |
+| Initial review pool | 400 across 219 proposed shots; 340 need review |
 | Two generic model pairs on pool | 400 frames each, unverified person proposals |
 | Full generic person+pose inference | 17,905/17,905; resumed after frame 12,135 |
 | Generic person candidates | 5,467 frames, 9,356 boxes; **not** suit detections |
 | Generic pose candidate instances | 5,463; **not** verified suit poses |
-| Automatically detected Iron Man frames | N/A — no suit-trained model yet |
+| Suit detector | Experimental fine-tuned YOLO11n; full-film audit requires review |
 | Automatically estimated SUIT21 poses | N/A — no suit-trained pose model yet |
 | Human visual maneuver segments | 3 (R01, R05, R06); camera motion unknown |
-| Trained film or preference models | 0 |
+| Trained film models | 1 experimental detection checkpoint; pose/maneuver 0 |
 | Cinematic 0–100 score | N/A — no calibration |
 
 The model-ready inference adapter accepts suit-specific weights; generic
@@ -70,6 +70,37 @@ its first version contains 250 review items. Pool diversity uses shot/time,
 contrast, pixel-change and quality proxies; camera view, costume variant and
 light condition are still **unverified** until human inspection.
 
+After contact-sheet inspection, 25 additional red/gold suit frames and 16
+clear negatives were human checked; proposed boxes were accepted as approximate
+suit extent only after visual review. Nine active-learning hard negatives from
+the **train split** raised the total to 31 positives and 29 negatives. These
+model-assisted boxes may inherit localization bias. Dataset v1 split is 28
+train / 8 validation / 15 test; v2 is 37 / 8 / 15. Whole proposed shots remain
+disjoint; the test set is small and dominated by R01, so metrics are fragile.
+The 400-frame pool includes low/mid/high image-contrast proxies in 39/139/222
+frames; 13 generic person candidates occupy less than 1% of the image, 55
+between 1–10%, 70 above 10%, and 262 have no generic person candidate. These
+are diversity proxies, not verified lighting or suit-scale categories.
+
+### Experimental suit detector and checkpoint selection
+
+YOLO11n was fine-tuned on the first **51** visually checked frames for 12 CPU
+epochs. The initial operating threshold 0.2 matched 11/12 positive test
+frames but falsely detected a suit in all three test negatives. A threshold
+sweep on **validation only** selected 0.4: 3/4 positive matches and 0/4
+negative false positives. At that fixed threshold, the previously separated
+15-frame test yielded **10/12** positive matches and **0/3** negative false
+positives at IoU ≥ 0.3. This is a small model-assisted test, strongly skewed
+to one R01 shot, and does not establish real-world accuracy.
+
+Nine additional train-only hard negatives formed dataset v2 with 60 frames.
+A 40-epoch continuation from the first checkpoint regressed to 1/4 positive
+validation matches at 0.4 (0/4 negative false positives); it was **rejected**
+by the validation-only selection gate. Both model versions and their lineage
+remain outside Git. More independent positives and varied negatives are needed
+before deployment. The test examples were not used to choose the second
+checkpoint.
+
 Full generic inference was interrupted after 12,136 frames and resumed for
 the remaining **5,769**, covering all 17,905. An ID split in R01 occurred
 when the suit shrank in the image and disappeared from detection briefly. A
@@ -77,6 +108,27 @@ versioned retracking pass bridges up to three same-shot frames and handles a
 centered shrinking silhouette: R01 frame 2804–2820 now has **15/17** frames
 on one visual track, compared with 11/17 before repair. The raw predictions
 are preserved. This remains an unverified visual association.
+
+The validation-selected experimental detector at threshold **0.4** also ran
+across **all 17,905 frames**, reusing the existing generic COCO17 pose
+proposals where box overlap allowed. It proposed **23,533 boxes** on **8,076
+frames**, with 3,145 unverified reused pose instances. **2,797 frames** had
+three or more boxes, including multiple proposals around the single visible
+R01 suit. After nine newly reviewed train negatives, 7/22 train negatives
+received a false suit proposal; validation was 0/4 and test was 0/3. The
+train+validation negative false-positive rate is **7/26 = 26.9%**. The
+full-video audit changed the checkpoint status to `REVIEW_REQUIRED_FULL_AUDIT`.
+The 8,076 frames are **model candidates**, not verified Iron Man frames. This
+shows why the encouraging 15-frame test result cannot be treated as a finished
+detector. The generic tracked 2D motion sequences remain preferable to the
+fragmented suit-detector tracks for the current cinematic dataset.
+
+An independent visual-light scan of the full generic tracked sequence found
+**535** local bright-patch candidates near model wrists/ankles and **81**
+same-shot multi-frame events. The median event lasts one frame interval
+(about 0.0417 s); R05 has several two- and three-frame palm/foot candidates.
+These are review targets because reflections, explosions, blur and erroneous
+joint locations can create the same signal. No emission is counted as thrust.
 
 ### Provisional pretrained comparison (10 manually labeled frames)
 
@@ -91,10 +143,11 @@ This is a tiny, biased development sample, not held-out accuracy or a speed
 ranking. Pretrained COCO models detect `person` and 17 human joints, including
 spurious people and missing armor palms/feet; unknown SUIT21 joints remain
 absent. The 400 pool items are **not** 400 verified labels. Automatic training
-correctly refuses the current 6 positive/4 negative set. It requires 30/20
+correctly refused the initial 6 positive/4 negative set. It requires 30/20
 verified detection labels, or 20 sufficiently joint-labeled pose frames, and
-whole-shot split coverage. Only three visual maneuver segments exist, so no
-film-style classifier has been trained.
+whole-shot split coverage. Only two sufficiently joint-rich pose frames and
+three visual maneuver segments exist, so pose and maneuver models remain
+untrained.
 
 ### R01–R15 visual review of contact sheets
 
@@ -146,10 +199,12 @@ validates a proposed telemetry schema; V4 controller and rig snapshot are absent
 
 ## Next evidence needed
 
-1. A locally trained and benchmarked Iron Man detector/pose model, or a much
-   larger manual shot-diverse labeled set, to measure detection and joint accuracy.
+1. Many more independently checked positives and hard negatives from distinct
+   shots to fix the detector's 7/26 development-negative false positives;
+   at least 18 more joint-rich frames for the minimum SUIT21 pose gate.
 2. Human verification of shot boundaries, camera views, maneuver phase endpoints,
-   asymmetry and emission events across all 15 seed intervals and more shots.
+   asymmetry and emission events across all 15 seed intervals and more shots;
+   at least 27 more labeled visual segments for the minimum maneuver gate.
 3. V4 snapshot/build fingerprint, rig mapping and actual Unity telemetry to
    project comparable 2D poses and evaluate physical gates.
 4. Paired same-build replay votes for preference training and score calibration.

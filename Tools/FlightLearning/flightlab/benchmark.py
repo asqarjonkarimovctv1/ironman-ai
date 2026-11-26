@@ -32,7 +32,8 @@ def evaluate_frame(annotation, boxes, poses=None, overlap=.3):
             "false_negative":not match,"pose_hits":pose_hits,"pose_total":pose_total}
 
 
-def benchmark(root,digest,weights,device="cpu",imgsz=640,batch=4,pool_version=None,split=None):
+def benchmark(root,digest,weights,device="cpu",imgsz=640,batch=4,pool_version=None,split=None,conf=.2):
+    if not .01<=conf<=.95:raise ValueError("confidence threshold out of range")
     try:
         from ultralytics import YOLO
     except ImportError as exc:
@@ -69,7 +70,7 @@ def benchmark(root,digest,weights,device="cpu",imgsz=640,batch=4,pool_version=No
             chunk=data[offset:offset+batch]
             paths=[str(folder/f'{fid:06d}.jpg') for fid,_ in chunk]
             start=time.monotonic()
-            results=model.predict(source=paths,device=device,imgsz=imgsz,conf=.2,verbose=False)
+            results=model.predict(source=paths,device=device,imgsz=imgsz,conf=conf,verbose=False)
             elapsed+=time.monotonic()-start
             if len(results)!=len(chunk): raise ValueError("model omitted frame")
             for (fid,annotation),result in zip(chunk,results):
@@ -101,6 +102,6 @@ def benchmark(root,digest,weights,device="cpu",imgsz=640,batch=4,pool_version=No
                         "pose_pck_0_1_bbox_diagonal":hits/joints if joints and model.task=="pose" else None,
                         "pose_joints_evaluated":joints if model.task=="pose" else 0,"wall_s":elapsed,
                         "per_frame":outcomes})
-    return {"source_hash":digest,"sample_size":len(data),"pool_version":pool_version,"split":split,
+    return {"source_hash":digest,"sample_size":len(data),"pool_version":pool_version,"split":split,"confidence_threshold":conf,
             "status":"PROVISIONAL_TINY_MANUAL_SAMPLE" if len(data)<50 else "VERIFIED_SAMPLE_METRICS",
             "models":reports,"warning":"do not use sample to claim full-video accuracy or train/test generalization"}
