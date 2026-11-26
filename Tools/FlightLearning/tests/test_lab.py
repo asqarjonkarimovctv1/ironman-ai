@@ -1,6 +1,7 @@
 import copy
 import json
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 
@@ -10,6 +11,7 @@ from flightlab.optimize import train
 from flightlab.protocol import BACKEND, DEFAULT, Hello, SCHEMA_HASH, validate_config, validate_reply
 from flightlab.registry import Registry
 from flightlab.toy import run_episode
+from flightlab.dashboard import LabState, BACKEND as DASHBOARD_BACKEND
 
 
 class FlightLabTests(unittest.TestCase):
@@ -100,6 +102,21 @@ class FlightLabTests(unittest.TestCase):
             path.write_text(json.dumps(state))
             with self.assertRaisesRegex(ValueError, "checkpoint corrupt"):
                 train(tmp, 12, 11)
+
+    def test_dashboard_reads_real_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = LabState(tmp)
+            self.assertEqual(lab.snapshot()["episodes"], 0)
+            self.assertEqual(lab.snapshot()["backend"], DASHBOARD_BACKEND)
+            lab.start(42, 2)
+            lab.thread.join(timeout=20)
+            snapshot = lab.snapshot()
+            self.assertEqual(snapshot["state"], "COMPLETED")
+            self.assertEqual(len(snapshot["trials"]), 2)
+            with sqlite3.connect(Path(tmp) / "flightlab.sqlite") as db:
+                self.assertEqual(snapshot["episodes"], db.execute("SELECT COUNT(*) FROM episodes").fetchone()[0])
+            with self.assertRaises(ValueError):
+                lab.start(42, 0)
 
 
 if __name__ == "__main__":

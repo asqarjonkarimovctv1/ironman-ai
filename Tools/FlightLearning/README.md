@@ -14,6 +14,7 @@ py -3 -m venv .venv
 .venv\Scripts\flightlab --data-dir "$env:LOCALAPPDATA\IronManFlightLab" baseline
 .venv\Scripts\flightlab --data-dir "$env:LOCALAPPDATA\IronManFlightLab" train --budget-candidates 32 --seed 42
 .venv\Scripts\flightlab --data-dir "$env:LOCALAPPDATA\IronManFlightLab" verify
+.venv\Scripts\flightlab --data-dir "$env:LOCALAPPDATA\IronManFlightLab" dashboard
 .venv\Scripts\python -m unittest discover -s tests -v
 ```
 
@@ -25,6 +26,12 @@ traces, including after a crash; budget may grow. The optimizer is currently a
 seeded bounded random search, not CMA-ES. Only train/validation synthetic
 physical losses exist. No cinematic, human or V4 score is claimed. The holdout
 set is untouched. No background process starts automatically.
+
+The dashboard runs on 127.0.0.1:8765 only. Open that URL locally; Start runs
+one worker, Pause/Stop finish the current candidate, Resume rechecks the same
+seed/budget and reuses immutable evidence. Curves and counts are read from the
+checkpoint and SQLite. Closing the dashboard server stops its worker. There is
+no Unity replay or generated 3D suit view.
 
 Supported toy scenarios: S01 hover, S03 boost, S05 brake, S06 release, S11 cut.
 S07 bank, S17 input semantics and Unity adapter are unavailable until the V4

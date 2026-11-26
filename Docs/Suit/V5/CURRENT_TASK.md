@@ -1,11 +1,11 @@
 # Current task
 
-Obtain V4 Git URL/path, inspect repo instructions, branches and worktrees.
-Create branch `flight-learning-v5` and separate worktree from an approved
-existing commit without changing Claude's files. Copy and verify this staging
-implementation there. Then finish L2 with tested bounded CMA-ES and real
-pause/resume before L3 UI.
+GitHub repo `asqarjonkarimovctv1/ironman-ai` contains only README at initial
+commit `4edf00c`; get the actual V4 Unity project or a safe snapshot before
+building a Unity adapter. Next independent task: finish L2 CMA-ES/constraints,
+then L4 local reference annotation and pairwise review. Do not touch V4 files.
 
 Entry point: `Tools/FlightLearning/flightlab/cli.py`.
 Dependency: Python 3.11+ only; V4 interface not available here.
-Acceptance: clean V4 tree, separate V5 commits, tests and evidence attached.
+Acceptance: repeatable toy optimization, bounded candidates, immutable evidence,
+functional local UI, and source/coverage labels. Production gate stays blocked.

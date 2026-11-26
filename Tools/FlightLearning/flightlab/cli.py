@@ -20,10 +20,17 @@ def main(argv=None):
     command_train.add_argument("--budget-candidates", type=int, default=32)
     command_train.add_argument("--seed", type=int, default=42)
     sub.add_parser("verify")
+    dashboard = sub.add_parser("dashboard")
+    dashboard.add_argument("--host", default="127.0.0.1")
+    dashboard.add_argument("--port", type=int, default=8765)
     args = parser.parse_args(argv)
     data_dir = args.data_dir or __import__("os").environ.get("FLIGHTLAB_DATA_DIR")
     if args.command != "doctor" and not data_dir:
         parser.error("--data-dir or FLIGHTLAB_DATA_DIR is required (outside Git)")
+    if args.command == "dashboard":
+        from .dashboard import serve
+        serve(data_dir, args.host, args.port)
+        return
     if args.command == "doctor":
         result = {"backend": BACKEND, "python": sys.version.split()[0],
                   "platform": platform.platform(), "unity_worker": "UNAVAILABLE",
