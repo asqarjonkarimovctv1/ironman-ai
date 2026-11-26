@@ -15,3 +15,11 @@ train loss baseline 2.784992 → 1.269289; validation loss 2.779534 →
 Dashboard HTTP smoke: POST start (3 candidates), GET status showed 80 stored
 episodes, 3 completed trials, backend label; no dummy graph. L2 CMA-ES,
 L3 replay/budgets, L4 film/user workflow, L5 Unity and L6–L10 remain.
+
+2026-11-26 cinematic extension (local V5 branch only): all 17,905 film frames
+decoded and indexed by PTS, 219 unverified cut candidates, 6 manually reviewed
+frames and 40 approximate 2D points. Exact-frame local review editor, JSONL
+roundtrip, optional suit-weight inference adapter, conservative cinematic cost,
+preference storage/training gate and Unity telemetry contract added. 3-generation
+bounded CMA-ES synthetic validation 2.779534 → 1.296736. No movie or JPEGs in
+Git. See REFERENCE_ANALYSIS_REPORT.md for precise coverage and limitations.
