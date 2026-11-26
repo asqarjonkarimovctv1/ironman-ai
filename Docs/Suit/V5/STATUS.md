@@ -3,8 +3,9 @@
 Local branch `flight-learning-v5` in separate worktree; base `4edf00c`. Main
 worktree clean. This public GitHub repo has only README, not the V4 Unity
 project. No Unity worker, movie, suit training or production controller edits.
-Toy backend is SYNTHETIC / V4 NOT CONNECTED. Local remote push is awaiting
-explicit permission after automatic review blocked publishing to public GitHub.
+Toy backend is SYNTHETIC / V4 NOT CONNECTED. User approved publication;
+remote `flight-learning-v5` contains four L0–L3 commits. Local V5 worktree
+tracks the remote branch; V4 `main` remains unchanged.
 
 2026-11-26: Python 3.12.14; `python -m unittest discover -s tests -v`
 from Tools/FlightLearning: 7 tests passed. `flightlab --data-dir
