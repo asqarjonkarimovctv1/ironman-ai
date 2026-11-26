@@ -66,6 +66,46 @@ def _dtw(reference, simulation, band=0.2):
     return previous.get((n,m), None) / max(n,m) if (n,m) in previous else None
 
 
+def _emission_cost(reference, simulation):
+    """Compare visibility of effects, never infer thrust magnitude."""
+    if len(reference)<4 or len(simulation)<4:return None
+    emitters=("left_palm","right_palm","left_foot","right_foot")
+    differences=[]
+    for i,ref in enumerate(reference):
+        sim=simulation[round(i*(len(simulation)-1)/(len(reference)-1))]
+        a,b=ref.get("repulsors",{}),sim.get("repulsors",{})
+        for name in emitters:
+            if a.get(name) in ("VISIBLE_EMISSION","NO_VISIBLE_EMISSION") and b.get(name) in ("VISIBLE_EMISSION","NO_VISIBLE_EMISSION"):
+                differences.append(float(a[name]!=b[name]))
+    return sum(differences)/len(differences) if len(differences)>=4 else None
+
+
+def _transition_cost(reference, simulation):
+    """Pose-relative joint direction changes, only for contiguous verified samples."""
+    if len(reference)<3 or len(simulation)<3:return None
+    costs=[]
+    for i in range(1,len(reference)):
+        j=round(i*(len(simulation)-1)/(len(reference)-1))
+        k=round((i-1)*(len(simulation)-1)/(len(reference)-1))
+        if j==k:continue
+        r0,r1=reference[i-1].get("pose_2d"),reference[i].get("pose_2d")
+        s0,s1=simulation[k].get("pose_2d"),simulation[j].get("pose_2d")
+        if any(not isinstance(x,dict) for x in (r0,r1,s0,s1)):continue
+        ar,br=_scale(r0),_scale(r1);a_s,b_s=_scale(s0),_scale(s1)
+        if any(v is None for v in (ar,br,a_s,b_s)):continue
+        anchor="pelvis" if all(x.get("pelvis") for x in (r0,r1,s0,s1)) else None
+        if not anchor:continue
+        common=r0.keys()&r1.keys()&s0.keys()&s1.keys()
+        for joint in common:
+            points=[x.get(joint) for x in (r0,r1,s0,s1)]
+            if not all(points) or min(x.get("confidence",0) for x in points)<.25:continue
+            def relative(p,frame,scale):
+                return ((p["x"]-frame[anchor]["x"])/scale,(p["y"]-frame[anchor]["y"])/scale)
+            a,b,c,d=(relative(p,f,z) for p,f,z in zip(points,(r0,r1,s0,s1),(ar,br,a_s,b_s)))
+            costs.append(_huber(math.hypot((b[0]-a[0])-(d[0]-c[0]),(b[1]-a[1])-(d[1]-c[1]))))
+    return sum(costs)/len(costs) if len(costs)>=5 else None
+
+
 def compare(ref, sim):
     """Return component costs and coverage. No 0–100 score without calibration."""
     if ref.get("source_kind") != "FILM" or sim.get("source_kind") not in ("UNITY", "MOCK_PROJECTION"):
@@ -84,6 +124,8 @@ def compare(ref, sim):
     components = {"pose_motion_dtw": cost, "timing": timing,
                   "coordination": None, "orientation": None, "emission_timing": None,
                   "transition_quality": None}
+    components["emission_timing"]=_emission_cost(frames_r,frames_s)
+    components["transition_quality"]=_transition_cost(frames_r,frames_s)
     weights = {"pose_motion_dtw": .3, "timing": .2, "coordination": .2,
                "orientation": .1, "emission_timing": .1, "transition_quality": .1}
     coverage = sum(weights[k] for k,v in components.items() if v is not None)

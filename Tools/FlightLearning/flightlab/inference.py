@@ -3,11 +3,38 @@ import hashlib
 import json
 from pathlib import Path
 
-from .references import connect
+from .references import LANDMARKS, connect
 
 COCO_TO_SUIT = {0:"head",5:"left_shoulder",6:"right_shoulder",7:"left_elbow",
                 8:"right_elbow",9:"left_wrist",10:"right_wrist",11:"left_hip",
                 12:"right_hip",13:"left_knee",14:"right_knee",15:"left_ankle",16:"right_ankle"}
+MAPPING_VERSION = "keypoints-v2"
+
+
+def map_keypoints(values,width,height):
+    """COCO17 or custom21 only. Missing joints are absent, never synthesized."""
+    if len(values)==17:
+        mapping=COCO_TO_SUIT
+        schema="COCO17"
+    elif len(values)==len(LANDMARKS):
+        mapping=dict(enumerate(LANDMARKS))
+        schema="SUIT21"
+    else:
+        raise ValueError(f"unsupported keypoint count {len(values)}; explicit mapping required")
+    points={}
+    for index,name in mapping.items():
+        row=values[index]
+        confidence=float(row[2]) if len(row)>2 else 0.0
+        x,y=map(float,row[:2])
+        if .25<=confidence<=1 and 0<x<=width and 0<y<=height:
+            points[name]={"x":x/width,"y":y/height,"confidence":confidence,
+                          "visibility":"MODEL_ESTIMATE","occluded":False,
+                          "manuallyVerified":False}
+    return points,schema
+
+
+def _names_map(names):
+    return dict(enumerate(names)) if isinstance(names,(list,tuple)) else names
 
 
 def iou(a,b):
@@ -42,9 +69,26 @@ def _digest(path):
     return h.hexdigest()
 
 
+def recover_progress(rows,lookup):
+    """Require a contiguous stored prefix and recover global next track ID."""
+    previous=[];previous_shot=previous_id=None;next_id=1;start=0;gap=False
+    for fid,shot in rows:
+        old=lookup(fid)
+        if old is None:
+            gap=True
+            continue
+        if gap:raise ValueError("noncontiguous inference checkpoint; repair explicitly before resume")
+        previous=old["detections"]
+        previous_shot=shot;previous_id=fid
+        next_id=max([next_id]+[x["track_id"]+1 for x in previous])
+        start+=1
+    return start,previous,previous_shot,previous_id,next_id
+
+
 def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu_fraction=.5,
+          person_candidate=False,pool_version=None,
           should_stop=lambda:False):
-    """Requires a suit-trained detector with an explicit ironman class; no person fallback."""
+    """Suit-specific inference or explicitly untrusted generic-person screening."""
     if not 1<=batch_size<=16 or not .1<=gpu_fraction<=.9:
         raise ValueError("batch size or GPU cap out of range")
     detector_path=Path(detector_path).resolve(strict=True)
@@ -53,17 +97,19 @@ def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu
         from ultralytics import YOLO
     except ImportError as exc:
         raise RuntimeError("install optional ultralytics and torch locally") from exc
-    if str(device).startswith("cuda"):
+    if str(device).startswith("cuda") or str(device).isdigit():
         import torch
         if not torch.cuda.is_available(): raise ValueError("CUDA not available")
         torch.cuda.set_per_process_memory_fraction(gpu_fraction)
     detector=YOLO(str(detector_path))
-    names=detector.names
-    valid_ids={int(k) for k,v in names.items() if v.lower().replace("_","").replace(" ","") in ("ironman","ironmansuit")}
+    names=_names_map(detector.names)
+    accepted=("person",) if person_candidate else ("ironman","ironmansuit")
+    valid_ids={int(k) for k,v in names.items() if v.lower().replace("_","").replace(" ","") in accepted}
     if not valid_ids:
-        raise ValueError("detector must have a trained Iron Man suit class; generic person is not enough")
+        raise ValueError("matching detector class absent; use --person-candidate only for untrusted screening")
     pose_model=YOLO(str(pose_path)) if pose_path else None
-    model_hash=_digest(detector_path)+(":"+_digest(pose_path) if pose_path else "")
+    model_hash=hashlib.sha256(json.dumps([_digest(detector_path),_digest(pose_path) if pose_path else None,
+        MAPPING_VERSION,person_candidate,.2,640,pool_version]).encode()).hexdigest()
     db=connect(root)
     db.execute("""CREATE TABLE IF NOT EXISTS predictions(
         source_hash TEXT NOT NULL,frame_id INTEGER NOT NULL,model_hash TEXT NOT NULL,
@@ -74,18 +120,20 @@ def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu
     folder=Path(root)/"references"/"frames"/digest
     if not (folder/f'{source["declared_frames"]-1:06d}.jpg').exists():
         raise ValueError("materialize exact frame cache first")
-    rows=list(db.execute("SELECT frame_id,shot_id FROM frames WHERE source_hash=? ORDER BY frame_id",(digest,)))
-    previous=[];previous_shot=None;next_id=1;processed=0
-    # Reconstruct tracker context for already completed prefix, then resume.
-    start=0
-    for fid,shot in rows:
+    if pool_version:
+        rows=list(db.execute("SELECT frame_id,shot_id FROM review_pool WHERE source_hash=? AND version=? ORDER BY frame_id",
+                             (digest,pool_version)))
+        if not rows: raise ValueError("review pool missing")
+    else:
+        rows=list(db.execute("SELECT frame_id,shot_id FROM frames WHERE source_hash=? ORDER BY frame_id",(digest,)))
+    def lookup(fid):
         old=db.execute("SELECT payload FROM predictions WHERE source_hash=? AND frame_id=? AND model_hash=?",
                        (digest,fid,model_hash)).fetchone()
-        if not old: break
-        previous=json.loads(old[0])["detections"]
-        previous_shot=shot
-        next_id=max(next_id,*[x["track_id"]+1 for x in previous])
-        start+=1
+        return json.loads(old[0]) if old else None
+    start,previous,previous_shot,previous_id,next_id=recover_progress(rows,lookup)
+    stored=db.execute("SELECT COUNT(*) FROM predictions WHERE source_hash=? AND model_hash=?",(digest,model_hash)).fetchone()[0]
+    if stored!=start:raise ValueError("out-of-scope inference rows in checkpoint")
+    processed=0
     for pos in range(start,len(rows),batch_size):
         if should_stop(): break
         chunk=rows[pos:pos+batch_size]
@@ -99,29 +147,36 @@ def infer(root,digest,detector_path,pose_path=None,batch_size=4,device="cpu",gpu
             if boxes is not None:
                 for bbox,confidence,cls in zip(boxes.xyxy.cpu().tolist(),boxes.conf.cpu().tolist(),boxes.cls.cpu().tolist()):
                     if int(cls) not in valid_ids: continue
-                    items.append({"bbox":[float(x) for x in bbox],"raw_model_confidence":float(confidence),
+                    items.append({"bbox":[float(x) for x in bbox],
+                                  "bbox_norm":[bbox[0]/source["width"],bbox[1]/source["height"],
+                                               bbox[2]/source["width"],bbox[3]/source["height"]],
+                                  "raw_model_confidence":float(confidence),
                                   "pose_2d":{},"review_status":"NEEDS_REVIEW","suit_variant":"UNKNOWN"})
             if pose_result is not None and pose_result.boxes is not None and pose_result.keypoints is not None:
-                for pbox,keypoints in zip(pose_result.boxes.xyxy.cpu().tolist(),pose_result.keypoints.data.cpu().tolist()):
-                    if not items: break
-                    best=max(items,key=lambda item:iou(item["bbox"],pbox))
-                    if iou(best["bbox"],pbox)<.4: continue
-                    for index,name in COCO_TO_SUIT.items():
-                        if index>=len(keypoints): continue
-                        values=keypoints[index]; confidence=float(values[2]) if len(values)>2 else 0.0
-                        if confidence>=.25 and values[0]>0 and values[1]>0:
-                            best["pose_2d"][name]={"x":float(values[0])/source["width"],
-                                                    "y":float(values[1])/source["height"],
-                                                    "confidence":confidence,"manuallyVerified":False}
-            items,next_id=assign_tracks(previous,items,next_id,row["shot_id"]==previous_shot)
+                pose_boxes=pose_result.boxes.xyxy.cpu().tolist()
+                pose_points=pose_result.keypoints.data.cpu().tolist()
+                matches=sorted(((iou(item["bbox"],pbox),i,j) for i,item in enumerate(items)
+                                for j,pbox in enumerate(pose_boxes)),reverse=True)
+                used_items=set();used_poses=set()
+                for overlap,i,j in matches:
+                    if overlap<.4: break
+                    if i not in used_items and j not in used_poses:
+                        points,schema=map_keypoints(pose_points[j],source["width"],source["height"])
+                        items[i]["pose_2d"]=points
+                        items[i]["keypoint_schema"]=schema
+                        used_items.add(i);used_poses.add(j)
+            items,next_id=assign_tracks(previous,items,next_id,
+                                        row["shot_id"]==previous_shot and row["frame_id"]==previous_id+1 if previous_id is not None else False)
             payload={"detections":items,"model_hash":model_hash,"source_kind":"FILM",
-                     "status":"UNVERIFIED_INFERENCE","camera_view":"UNKNOWN"}
+                     "status":"UNVERIFIED_PERSON_CANDIDATE" if person_candidate else "UNVERIFIED_INFERENCE",
+                     "camera_view":"UNKNOWN","mapping_version":MAPPING_VERSION}
             db.execute("INSERT INTO predictions VALUES (?,?,?,?,?)",
                        (digest,row["frame_id"],model_hash,row["shot_id"],json.dumps(payload,sort_keys=True)))
-            previous=items;previous_shot=row["shot_id"];processed+=1
+            previous=items;previous_shot=row["shot_id"];previous_id=row["frame_id"];processed+=1
         db.commit()
     total=db.execute("SELECT COUNT(*) FROM predictions WHERE source_hash=? AND model_hash=?",(digest,model_hash)).fetchone()[0]
     db.close()
     return {"source_kind":"FILM","model_hash":model_hash,"processed_this_run":processed,
-            "frames_with_inference":total,"complete":total==len(rows),
+            "frames_with_inference":total,"scope":"pool:"+pool_version if pool_version else "full_video",
+            "complete":total==len(rows),
             "verification":"UNVERIFIED; benchmark against manual sample before training"}

@@ -40,6 +40,49 @@ def main(argv=None):
     infer.add_argument("--batch-size", type=int, default=4)
     infer.add_argument("--device", default="cpu")
     infer.add_argument("--gpu-fraction", type=float, default=.5)
+    infer.add_argument("--person-candidate", action="store_true", help="generic person models only; never verified Iron Man")
+    infer.add_argument("--pool-version",help="only selected review pool; separate inference identity")
+    pool = refs.add_parser("select-pool")
+    pool.add_argument("source_hash")
+    pool.add_argument("--size",type=int,default=400)
+    pool.add_argument("--seed",type=int,default=42)
+    pool_export = refs.add_parser("export-pool")
+    pool_export.add_argument("source_hash")
+    pool_export.add_argument("version")
+    pool_export.add_argument("file")
+    bench = refs.add_parser("benchmark")
+    bench.add_argument("source_hash")
+    bench.add_argument("--weights",nargs="+",required=True)
+    bench.add_argument("--device",default="cpu")
+    bench.add_argument("--output",required=True)
+    bench.add_argument("--pool-version")
+    bench.add_argument("--split",choices=("train","validation","test"))
+    queue = refs.add_parser("review-queue")
+    queue.add_argument("source_hash")
+    queue.add_argument("pool_version")
+    queue.add_argument("--model-hash")
+    queue.add_argument("--other-model-hash")
+    queue.add_argument("--limit",type=int,default=300)
+    dataset = refs.add_parser("export-dataset")
+    dataset.add_argument("source_hash")
+    dataset.add_argument("pool_version")
+    dataset.add_argument("--task",choices=("detect","pose"),required=True)
+    train_model=refs.add_parser("train-model")
+    train_model.add_argument("manifest")
+    train_model.add_argument("--base-weights",required=True)
+    train_model.add_argument("--epochs",type=int,default=80)
+    train_model.add_argument("--batch",type=int,default=4)
+    train_model.add_argument("--device",default="0")
+    train_model.add_argument("--resume")
+    motion=refs.add_parser("motion-dataset")
+    motion.add_argument("source_hash");motion.add_argument("model_hash");motion.add_argument("file")
+    maneuver=refs.add_parser("train-maneuver")
+    maneuver.add_argument("file");maneuver.add_argument("--epochs",type=int,default=60)
+    maneuver.add_argument("--device",default="cpu")
+    classify=refs.add_parser("classify-maneuvers")
+    classify.add_argument("source_hash");classify.add_argument("model_hash")
+    classify.add_argument("checkpoint");classify.add_argument("file")
+    classify.add_argument("--device",default="cpu")
     for name in ("report", "review", "export", "import-annotations"):
         cmd = refs.add_parser(name)
         cmd.add_argument("source_hash")
@@ -63,7 +106,36 @@ def main(argv=None):
             result = film.materialize_frames(data_dir, args.source_hash, args.disk_reserve_gb)
         elif args.refs_command == "infer":
             from .inference import infer
-            result = infer(data_dir,args.source_hash,args.detector,args.pose,args.batch_size,args.device,args.gpu_fraction)
+            result = infer(data_dir,args.source_hash,args.detector,args.pose,args.batch_size,args.device,args.gpu_fraction,args.person_candidate,args.pool_version)
+        elif args.refs_command == "select-pool":
+            from .selection import select_pool
+            result = select_pool(data_dir,args.source_hash,args.size,args.seed)
+        elif args.refs_command == "export-pool":
+            from .selection import export_pool
+            result = export_pool(data_dir,args.source_hash,args.version,args.file)
+        elif args.refs_command == "benchmark":
+            from .benchmark import benchmark
+            result = benchmark(data_dir,args.source_hash,args.weights,args.device,pool_version=args.pool_version,split=args.split)
+            __import__("pathlib").Path(args.output).write_text(json.dumps(result,indent=2))
+        elif args.refs_command == "review-queue":
+            from .active import build_queue
+            result=build_queue(data_dir,args.source_hash,args.pool_version,args.model_hash,args.other_model_hash,args.limit)
+            result={k:v for k,v in result.items() if k!="items"}
+        elif args.refs_command == "export-dataset":
+            from .training import export_dataset
+            result=export_dataset(data_dir,args.source_hash,args.pool_version,args.task)
+        elif args.refs_command == "train-model":
+            from .training import train_local
+            result=train_local(data_dir,args.manifest,args.base_weights,args.epochs,args.batch,device=args.device,resume=args.resume)
+        elif args.refs_command == "motion-dataset":
+            from .maneuvers import export_motion
+            result=export_motion(data_dir,args.source_hash,args.model_hash,args.file)
+        elif args.refs_command == "train-maneuver":
+            from .maneuvers import train_maneuver
+            result=train_maneuver(data_dir,args.file,args.epochs,args.device)
+        elif args.refs_command == "classify-maneuvers":
+            from .maneuvers import classify_shots
+            result=classify_shots(data_dir,args.source_hash,args.model_hash,args.checkpoint,args.file,device=args.device)
         elif args.refs_command == "review":
             from .reference_ui import serve
             serve(data_dir, args.source_hash, port=args.port)

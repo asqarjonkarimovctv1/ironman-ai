@@ -204,6 +204,11 @@ def save_annotation(db, digest, frame_id, payload, author="human"):
         raise ValueError("invalid camera view")
     if payload.get("presence", "UNKNOWN") not in ("VISIBLE", "NOT_VISIBLE", "UNKNOWN"):
         raise ValueError("invalid presence")
+    box = payload.get("bbox")
+    if box is not None and (not isinstance(box,list) or len(box)!=4 or
+            any(isinstance(x,bool) or not isinstance(x,(float,int)) or not math.isfinite(x) or not 0<=x<=1 for x in box) or
+            box[0]>=box[2] or box[1]>=box[3] or payload.get("presence")!="VISIBLE"):
+        raise ValueError("invalid normalized suit bbox")
     points = payload.get("pose_2d", {})
     if not isinstance(points, dict) or set(points) - set(LANDMARKS):
         raise ValueError("invalid keypoints")
@@ -224,6 +229,9 @@ def save_annotation(db, digest, frame_id, payload, author="human"):
                (digest, frame_id, revision, json.dumps(payload, sort_keys=True), author, time.time()))
     db.execute("UPDATE frames SET presence=?,annotation_status=? WHERE source_hash=? AND frame_id=?",
                (payload.get("presence", "UNKNOWN"), payload["review_status"], digest, frame_id))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_pool'").fetchone():
+        db.execute("UPDATE review_pool SET status=? WHERE source_hash=? AND frame_id=?",
+                   (payload["review_status"],digest,frame_id))
     db.commit()
     return revision
 

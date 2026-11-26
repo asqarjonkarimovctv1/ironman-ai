@@ -19,50 +19,70 @@ input,select,textarea{background:#0d1824;color:white;border:1px solid #637b8d;pa
 input[type=number]{width:90px}button{background:#2e8589;color:white;border:0;border-radius:5px;padding:8px 12px;margin:4px;cursor:pointer}
 button:hover{background:#41a4a9}label{display:inline-block;margin:5px}pre{white-space:pre-wrap;overflow-wrap:anywhere}
 </style><h1>Film References</h1><p class="badge">FILM / MANUAL REVIEW · No V4 physics inference</p>
-<p>Exact frame JPEGs are stored locally. Shot cuts are unverified candidates. Click a joint in the frame to set its 2D position; missing joints remain unknown.</p>
+<p>Exact local frames. Choose joint click or box drag; review model proposals before saving. Yellow boxes are unverified predictions.</p>
 <div class="grid"><main><section class="panel">
-<label>Reference <select id="task"></select></label><label>Frame <input id="frame" type="number" min="0"></label>
+<label>Review target <select id="task"></select></label><label>Frame <input id="frame" type="number" min="0"></label>
 <button onclick="step(-1)">◀ One frame</button><button onclick="step(1)">One frame ▶</button><button onclick="openFrame()">Open frame</button>
 <div id="info"></div><div class="frame"><img id="image" alt="Exact video frame"><canvas id="overlay" width="1280" height="720"></canvas></div>
 <p>Original video playback <button onclick="video.playbackRate=.25">0.25×</button><button onclick="video.playbackRate=.5">0.5×</button><button onclick="video.playbackRate=1">1×</button></p>
 <video id="video" controls width="100%"></video><small>Video seeking is approximate. Use the exact frame image for landmark corrections.</small>
 </section></main><aside><section class="panel"><h2>Review frame</h2>
 <label>Presence <select id="presence"><option>UNKNOWN</option><option>VISIBLE</option><option>NOT_VISIBLE</option></select></label>
-<label>Camera <select id="view"></select></label><label>Joint <select id="joint"></select></label>
-<button onclick="clearJoint()">Clear joint</button><p id="points"></p>
+<label>Camera <select id="view"></select></label><label>Mode <select id="mode"><option value="joint">Joint click</option><option value="box">Suit box drag</option></select></label>
+<label>Joint <select id="joint"></select></label><button onclick="clearJoint()">Clear joint</button><button onclick="clearBox()">Clear box</button>
+<button onclick="useProposal()">Use first model box</button><p id="points"></p><p id="modelInfo"></p>
 <h3>Visible repulsor status</h3><div id="emitters"></div>
-<button onclick="save()">Save verified frame</button><p id="result"></p></section>
+<label>Review status <select id="reviewStatus"><option>NEEDS_REVIEW</option><option>VERIFIED</option></select></label>
+<label>Notes <textarea id="notes" rows="2"></textarea></label>
+<button onclick="save()">Save frame correction</button><p id="result"></p></section>
 <section class="panel"><h2>Maneuver segment</h2><label>ID <input id="segment" value="manual-001"></label><br>
 <label>First <input id="first" type="number"></label><label>Last <input id="last" type="number"></label><br>
-<label>Labels, comma-separated <input id="labels" placeholder="banked_turn,forward_acceleration"></label>
+<label>Labels, comma-separated <input id="labels" placeholder="banked_turn,boost"></label>
 <label>Phase <input id="phase" placeholder="entry"></label><br><button onclick="saveSegment()">Save segment</button>
 <p>Segments cannot cross proposed shot boundaries; verify boundaries before labeling.</p></section>
 <section class="panel"><h2>Evidence</h2><pre id="summary"></pre></section></aside></div>
 <script>
-const token=__TOKEN__, source=__SOURCE__, tasks=__TASKS__, joints=__JOINTS__, emitters=__EMITTERS__, views=__VIEWS__;
-let current=0, annotation={pose_2d:{},repulsors:{},camera_view:'UNKNOWN',presence:'UNKNOWN',review_status:'VERIFIED'};
+const token=__TOKEN__, source=__SOURCE__, tasks=__TASKS__, pool=__POOL__, queue=__QUEUE__, joints=__JOINTS__, emitters=__EMITTERS__, views=__VIEWS__;
+let current=0, predictions=[], dragStart=null, annotation={pose_2d:{},repulsors:{},camera_view:'UNKNOWN',presence:'UNKNOWN',review_status:'NEEDS_REVIEW'};
 const $=x=>document.getElementById(x); const video=$('video');video.src='/media';
 for(let t of tasks){let opt=new Option(t.reference_id+' · '+t.suggested_label+' ['+t.first_frame+'–'+t.last_frame+']',t.reference_id);$('task').add(opt)}
+for(let f of queue)$('task').add(new Option('Review priority '+f.frame_id+' · '+f.reasons,'Q:'+f.frame_id));
+for(let f of pool)$('task').add(new Option('Pool '+f.frame_id+' · '+f.status,'P:'+f.frame_id));
 for(let j of joints)$('joint').add(new Option(j,j));for(let v of views)$('view').add(new Option(v,v));
 for(let e of emitters){let row=document.createElement('label');row.textContent=e+' ';
 let select=document.createElement('select');select.id='em-'+e;for(let value of ['UNKNOWN','VISIBLE_EMISSION','NO_VISIBLE_EMISSION','OCCLUDED','NOT_PRESENT_ON_SUIT'])select.add(new Option(value,value));row.append(select);$('emitters').append(row,document.createElement('br'))}
-$('task').onchange=()=>{let t=tasks.find(x=>x.reference_id===$('task').value);$('first').value=t.first_frame;$('last').value=t.last_frame;openFrame(t.first_frame)};
+$('task').onchange=()=>{let value=$('task').value;if(value.startsWith('Q:')||value.startsWith('P:'))return openFrame(Number(value.slice(2)));
+let t=tasks.find(x=>x.reference_id===value);$('first').value=t.first_frame;$('last').value=t.last_frame;openFrame(t.first_frame)};
 function step(n){openFrame(current+n)}
 async function openFrame(n){n=Number(n??$('frame').value);if(!Number.isInteger(n)||n<0||n>=source.declared_frames)return;
 current=n;$('frame').value=n;let r=await fetch('/api/frame?id='+n);let d=await r.json();
 if(!r.ok){$('result').textContent=d.error;return}
-annotation=d.annotation||{pose_2d:{},repulsors:{},camera_view:'UNKNOWN',presence:'UNKNOWN',review_status:'VERIFIED'};
+annotation=d.annotation||{pose_2d:{},repulsors:{},camera_view:'UNKNOWN',presence:'UNKNOWN',review_status:'NEEDS_REVIEW'};
+predictions=d.predictions||[];
 $('presence').value=annotation.presence||'UNKNOWN';$('view').value=annotation.camera_view||'UNKNOWN';
+$('reviewStatus').value=annotation.review_status||'NEEDS_REVIEW';$('notes').value=annotation.notes||'';
 for(let e of emitters)$('em-'+e).value=annotation.repulsors?.[e]||'UNKNOWN';
 $('image').src='/api/frame-image?id='+n;$('info').textContent='Frame '+n+' · PTS '+d.frame.pts.toFixed(6)+' s · Shot '+d.frame.shot_id+' · change '+d.frame.change.toFixed(1);
-video.currentTime=d.frame.pts;draw()}
+video.currentTime=d.frame.pts;
+$('modelInfo').textContent=predictions.map(p=>p.model_hash.slice(0,8)+': '+p.detections.length+' unverified person/suit proposals').join(' · ')||'No model inference';draw()}
 function draw(){let c=$('overlay'),ctx=c.getContext('2d');ctx.clearRect(0,0,c.width,c.height);
+for(let pred of predictions)for(let item of pred.detections){let b=item.bbox_norm;if(!b)continue;ctx.strokeStyle='#ffca5c';ctx.setLineDash([8,6]);ctx.lineWidth=2;ctx.strokeRect(b[0]*c.width,b[1]*c.height,(b[2]-b[0])*c.width,(b[3]-b[1])*c.height)}
+ctx.setLineDash([]);if(annotation.bbox){let b=annotation.bbox;ctx.strokeStyle='#51f1d0';ctx.lineWidth=3;ctx.strokeRect(b[0]*c.width,b[1]*c.height,(b[2]-b[0])*c.width,(b[3]-b[1])*c.height)}
 for(let [name,p] of Object.entries(annotation.pose_2d||{})){if(!p)continue;ctx.fillStyle='#51f1d0';ctx.beginPath();ctx.arc(p.x*c.width,p.y*c.height,5,0,7);ctx.fill();ctx.fillStyle='#0b1420';ctx.fillRect(p.x*c.width+7,p.y*c.height-12,ctx.measureText(name).width+7,16);ctx.fillStyle='white';ctx.fillText(name,p.x*c.width+10,p.y*c.height)}
-$('points').textContent=Object.keys(annotation.pose_2d||{}).filter(k=>annotation.pose_2d[k]).length+' measured joints'}
-$('overlay').onclick=e=>{let c=$('overlay'),r=c.getBoundingClientRect();annotation.pose_2d??={};annotation.pose_2d[$('joint').value]={x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height,confidence:1,visibility:'VISIBLE',occluded:false,manuallyVerified:true};draw()};
+$('points').textContent=Object.keys(annotation.pose_2d||{}).filter(k=>annotation.pose_2d[k]).length+' measured joints · '+(annotation.bbox?'box set':'no box')}
+function coord(e){let r=$('overlay').getBoundingClientRect();return [Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),Math.max(0,Math.min(1,(e.clientY-r.top)/r.height))]}
+$('overlay').onpointerdown=e=>{if($('mode').value==='box')dragStart=coord(e)};
+$('overlay').onpointerup=e=>{let pos=coord(e);if($('mode').value==='box'){if(!dragStart)return;
+let box=[Math.min(pos[0],dragStart[0]),Math.min(pos[1],dragStart[1]),Math.max(pos[0],dragStart[0]),Math.max(pos[1],dragStart[1])];dragStart=null;
+if((box[2]-box[0])*(box[3]-box[1])>.0001){annotation.bbox=box;$('presence').value='VISIBLE'}}else{
+annotation.pose_2d??={};annotation.pose_2d[$('joint').value]={x:pos[0],y:pos[1],confidence:1,visibility:'VISIBLE',occluded:false,manuallyVerified:true}}draw()};
 function clearJoint(){annotation.pose_2d[$('joint').value]=null;draw()}
+function clearBox(){delete annotation.bbox;draw()}
+function useProposal(){let item=predictions.flatMap(p=>p.detections).find(x=>x.bbox_norm);if(!item)return;
+annotation.bbox=item.bbox_norm;$('presence').value='VISIBLE';draw()}
 async function post(path,data){let r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-FlightLab-Token':token},body:JSON.stringify(data)});let result=await r.json();$('result').textContent=JSON.stringify(result);return r.ok}
-async function save(){annotation.presence=$('presence').value;annotation.camera_view=$('view').value;annotation.repulsors={};for(let e of emitters)annotation.repulsors[e]=$('em-'+e).value;annotation.review_status='VERIFIED';
+async function save(){annotation.presence=$('presence').value;annotation.camera_view=$('view').value;annotation.repulsors={};for(let e of emitters)annotation.repulsors[e]=$('em-'+e).value;annotation.review_status=$('reviewStatus').value;annotation.notes=$('notes').value;
+if(annotation.presence!=='VISIBLE'){delete annotation.bbox;annotation.pose_2d={}}
 if(await post('/api/annotation',{frame_id:current,payload:annotation}))loadSummary()}
 async function saveSegment(){await post('/api/segment',{segment_id:$('segment').value,first_frame:Number($('first').value),last_frame:Number($('last').value),labels:$('labels').value.split(',').map(s=>s.trim()).filter(Boolean),phase:$('phase').value})}
 async function loadSummary(){$('summary').textContent=JSON.stringify(await (await fetch('/api/summary')).json(),null,2)}
@@ -78,10 +98,21 @@ def serve(root, digest, host="127.0.0.1", port=8766):
     if source is None:
         raise ValueError("import the source first")
     tasks = [dict(x) for x in db.execute("SELECT * FROM tasks WHERE source_hash=? ORDER BY reference_id", (digest,))]
+    pool=[];queue=[]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_pool'").fetchone():
+        latest=db.execute("SELECT version FROM review_pool WHERE source_hash=? ORDER BY rowid DESC LIMIT 1",(digest,)).fetchone()
+        if latest:
+            pool=[dict(x) for x in db.execute("SELECT frame_id,status FROM review_pool WHERE source_hash=? AND version=? ORDER BY frame_id",(digest,latest[0]))]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_queue'").fetchone():
+        latest=db.execute("SELECT version FROM review_queue WHERE source_hash=? ORDER BY rowid DESC LIMIT 1",(digest,)).fetchone()
+        if latest:
+            queue=[{"frame_id":x["frame_id"],"reasons":", ".join(json.loads(x["reasons"]))}
+                   for x in db.execute("SELECT frame_id,reasons FROM review_queue WHERE source_hash=? AND version=? ORDER BY priority DESC",(digest,latest[0]))]
     folder = Path(root) / "references" / "frames" / digest
     token = secrets.token_urlsafe(32)
     html = HTML.replace("__TOKEN__", json.dumps(token)).replace("__SOURCE__", json.dumps(dict(source)))
-    for key, value in (("TASKS", tasks), ("JOINTS", LANDMARKS), ("EMITTERS", EMITTERS),
+    for key, value in (("TASKS", tasks), ("POOL", pool), ("QUEUE", queue),
+                       ("JOINTS", LANDMARKS), ("EMITTERS", EMITTERS),
                        ("VIEWS", ("FRONT", "REAR", "SIDE_LEFT", "SIDE_RIGHT", "TOP", "BOTTOM", "THREE_QUARTER", "POV", "UNKNOWN"))):
         html = html.replace("__"+key+"__", json.dumps(value))
     db.close()
@@ -126,7 +157,10 @@ def serve(root, digest, host="127.0.0.1", port=8766):
                 with connect(root) as conn:
                     frame=conn.execute("SELECT * FROM frames WHERE source_hash=? AND frame_id=?", (digest,fid)).fetchone()
                     annotation=frame_annotation(conn,digest,fid)
-                return self.send_body(200,json.dumps({"frame":dict(frame),"annotation":annotation}))
+                    predictions=[]
+                    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='predictions'").fetchone():
+                        predictions=[json.loads(x[0]) for x in conn.execute("SELECT payload FROM predictions WHERE source_hash=? AND frame_id=? ORDER BY rowid DESC LIMIT 2",(digest,fid))]
+                return self.send_body(200,json.dumps({"frame":dict(frame),"annotation":annotation,"predictions":predictions}))
             if url.path == "/api/summary":
                 with connect(root) as conn: result=summary(conn,digest)
                 return self.send_body(200,json.dumps(result))

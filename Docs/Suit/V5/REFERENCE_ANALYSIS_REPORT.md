@@ -21,8 +21,10 @@ camera angle and global camera motion remain unknown. No suit motion is inferred
 from image-plane movement or edits. The 15 supplied R01–R15 intervals are
 `NEEDS_REVIEW` tasks, not verified maneuver ground truth.
 
-Six exact frames were visually reviewed (R01: 2804, 2812, 2820; R02: 1611,
-1621; R05: 16820). Iron Man is visibly present in those six. Forty approximate
+Six positive exact frames were visually reviewed (R01: 2804, 2812, 2820; R02: 1611,
+1621; R05: 16820), plus four negative frames (1940, 5819, 7013, 12981).
+Those four have no identifiable Iron Man in the reviewed frame, although other
+characters or effects may be present. Forty approximate
 2D landmark centers were recorded with point-specific confidence; frame 1611
 is too distant for reliable joints. Other joints remain absent rather than
 imputed. Bright palm-side VFX is visible at 2812, 1621 and 16820; the visual
@@ -43,22 +45,75 @@ contact are not verified.
 |---|---:|
 | Full decoded/indexed frames | 17,905 / 17,905 |
 | Shot-boundary candidates | 219 |
-| Human visually reviewed frames | 6 |
+| Human visually reviewed frames | 10 (6 suit visible, 4 negatives) |
 | Frames with manual 2D points | 5 |
 | Manually recorded 2D points | 40 |
-| Automatically detected Iron Man frames | N/A — suit model unavailable |
-| Automatically estimated quality poses | N/A — pose model unavailable |
+| Initial review pool | 400 across 219 proposed shots; 390 need review |
+| Two generic model pairs on pool | 400 frames each, unverified person proposals |
+| Automatically detected Iron Man frames | N/A — no suit-trained model yet |
+| Automatically estimated SUIT21 poses | N/A — no suit-trained pose model yet |
 | Verified maneuver segments | 0 |
 | Trained film or preference models | 0 |
 | Cinematic 0–100 score | N/A — no calibration |
 
-The model-ready local inference adapter requires suit-specific weights. A
-generic person detector is rejected. It can process and checkpoint every frame,
-associate proposed tracks within shots and store raw model scores and optional
-17-point pose output for review, but it was **not run** here. Manual corrections
-are revisioned, with JSONL export/import. No precision/recall/F1 is reported
-until a held-out labeled sample exists. Shot/scene-group splits are enforced for
-future training; 2D movement is not 3D speed.
+The model-ready inference adapter accepts suit-specific weights; generic
+person weights require explicit `--person-candidate` mode and never yield an
+Iron Man identity claim. It ran two paired detectors/pose estimators over all
+400 selected pool frames, with predictions stored separately from labels. The
+initial deterministic pool has 243 train, 72 validation and 85 test frames,
+grouped by proposed shot. Active review ranks model disagreements, verified
+misses, verified negative false positives and uncertain/partial detections;
+its first version contains 250 review items. Pool diversity uses shot/time,
+contrast, pixel-change and quality proxies; camera view, costume variant and
+light condition are still **unverified** until human inspection.
+
+### Provisional pretrained comparison (10 manually labeled frames)
+
+| Generic weight | Box match at IoU ≥ 0.3 | False detections on 4 negatives | Pose PCK at 0.1 box diagonal |
+|---|---:|---:|---:|
+| YOLO11n detector | 4/6 positive frames | 1/4 | N/A |
+| YOLO26n detector | 4/6 | 1/4 | N/A |
+| YOLO11n pose | 2/6 | 0/4 | 0/7 evaluated joints (missing count as misses) |
+| YOLO26n pose | 3/6 | 1/4 | 1/8 evaluated joints (missing count as misses) |
+
+This is a tiny, biased development sample, not held-out accuracy or a speed
+ranking. Pretrained COCO models detect `person` and 17 human joints, including
+spurious people and missing armor palms/feet; unknown SUIT21 joints remain
+absent. The 400 pool items are **not** 400 verified labels. Automatic training
+correctly refuses the current 6 positive/4 negative set. It requires 30/20
+verified detection labels, or 20 sufficiently joint-labeled pose frames, and
+whole-shot split coverage. There are no verified maneuver segments or trained
+film-style classifier yet.
+
+### R01–R15 visual review of contact sheets
+
+These observations guide review; segment boundaries and maneuver identities
+remain proposed until exact-frame verification. R01, R02, R05 and R06 were
+also checked on denser sequential sheets.
+
+| Reference | Visible sequence / ambiguity to verify |
+|---|---|
+| R01 | Frame 2804–2820 frontal horizontal approach → arms extend/palms glow → more upright/distant; camera scale changes, so no physical deceleration estimate. |
+| R02 | 1608–1630 distant figure enlarges, two hands glow, ground approach; cut and first contact near 1632–1638 need separate phase labels. |
+| R03 | Side/rear body and nearby objects/payload; identify which pixels belong to the suit. |
+| R04 | Approach over water, hover and splash; spray and camera change obscure feet. |
+| R05 | 16810–16834 building-side asymmetric pose, one visible palm/foot light; background geometry helps distinguish camera tracking. |
+| R06 | 17392–17415 banked asymmetric pose → more frontal streamlined pose and strong blur/emission; late blur weakens keypoint confidence. |
+| R07 | Dark armor / possible different suit; require identity and variant check. |
+| R08 | Palms in a lift sequence; separate lit effect from thrust assertion. |
+| R09 | Body roll with whiteout/cut; split shots before measuring transition. |
+| R10 | Several side/rear shots and cuts; do not join discontinuous image motion. |
+| R11 | Hover/takeoff to horizontal flight; locate exact phase transition. |
+| R12 | Building-confined maneuver; depth and occlusion affect pose. |
+| R13 | Payload flight with other persons; track suit identity separately. |
+| R14 | Another winged character is present; disambiguate costume and track. |
+| R15 | Landing and suit retraction / exposed person; annotation class changes over time. |
+
+Manual corrections are revisioned with JSONL export/import. The temporal
+feature exporter requires dense within-shot inference and human segment labels.
+The trained maneuver model needs at least 30 human-labeled segments across
+train/validation/test shot groups; none are yet available. 2D movement is not
+3D speed, and a visual emission is not measured force.
 
 The cinematic comparison computes observed, confidence-weighted normalized 2D
 pose and timing/DTW costs only when verified references and comparable camera

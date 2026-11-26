@@ -12,3 +12,8 @@
 **/checkpoints/
 **/*.mp4
 **/*.onnx
+**/*.pt
+**/*.pth
+**/references/frames/
+**/datasets/
+**/models/
